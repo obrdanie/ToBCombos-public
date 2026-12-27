@@ -130,6 +130,9 @@ work of the game's developer, not of this project.
 This makes `dist\tobcombos.exe`. Unlike a plain `cargo build --release`, it has the Visual C++ runtime
 built in, and leaves out your PC's folder names, which include your user name.
 
+It also makes `dist\THIRD-PARTY-NOTICES.txt`, with the licenses of the libraries and fonts in the
+`.exe`. Put both files in the zip.
+
 ### Tests
 
 `cargo test --workspace`
