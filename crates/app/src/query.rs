@@ -2,9 +2,11 @@
 
 use std::cmp::Reverse;
 
+use serde::{Deserialize, Serialize};
 use tob_core::{Kind, LetterCounts, MIN_WORD_LEN, Word, WordList};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Sort {
     #[default]
     Length,
@@ -13,7 +15,8 @@ pub enum Sort {
 }
 
 /// A level rule about using the same letter twice in one word.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RepeatRule {
     #[default]
     Any,
@@ -22,11 +25,22 @@ pub enum RepeatRule {
 }
 
 /// Which kinds of word to show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Kinds {
     pub tower: bool,
     pub harvester: bool,
     pub mods: bool,
+}
+
+impl Default for Kinds {
+    fn default() -> Self {
+        Self {
+            tower: true,
+            harvester: true,
+            mods: true,
+        }
+    }
 }
 
 impl Kinds {
@@ -39,7 +53,8 @@ impl Kinds {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Filters {
     pub kinds: Kinds,
     pub min_len: usize,
@@ -55,11 +70,7 @@ impl Default for Filters {
     /// Lets every word through.
     fn default() -> Self {
         Self {
-            kinds: Kinds {
-                tower: true,
-                harvester: true,
-                mods: true,
-            },
+            kinds: Kinds::default(),
             min_len: MIN_WORD_LEN,
             hide_cursed: false,
             must_include: String::new(),

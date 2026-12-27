@@ -1,25 +1,36 @@
-//! Loads the word data on a background thread.
+//! Finds and loads the word data on a background thread.
 
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
-use tob_core::WordList;
+use tob_core::{LoadError, WordList};
 
-pub type LoadResult = Result<WordList, String>;
+use crate::log;
+use crate::words::Places;
+
+pub type LoadResult = Result<WordList, LoadFailure>;
+
+/// Why there are no words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadFailure {
+    /// The game's files are not in any of the usual places.
+    NotFound,
+    /// They were found, but could not be used. The text is for the user.
+    Unusable(String),
+}
 
 /// A load in progress.
 pub struct Loader(Receiver<LoadResult>);
 
 impl Loader {
     /// Starts loading. `on_done` runs on the loading thread once the result can be polled.
-    pub fn start(folder: PathBuf, on_done: impl FnOnce() + Send + 'static) -> Self {
+    pub fn start(places: Places, on_done: impl FnOnce() + Send + 'static) -> Self {
         let (sender, receiver) = channel();
         let spawned = thread::Builder::new()
             .name("word-loader".to_owned())
             .spawn(move || {
                 // The receiver is only gone if the app is closing, so nobody needs the result.
-                let _ = sender.send(WordList::load(&folder).map_err(|e| e.to_string()));
+                let _ = sender.send(load(&places));
                 on_done();
             });
         // If the thread did not start, the sender is dropped and `poll` reports the failure.
@@ -32,26 +43,91 @@ impl Loader {
         match self.0.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                Some(Err("the loading thread stopped unexpectedly".to_owned()))
-            }
+            Err(TryRecvError::Disconnected) => Some(Err(LoadFailure::Unusable(
+                "The loading thread stopped unexpectedly.".to_owned(),
+            ))),
         }
     }
 }
 
+fn load(places: &Places) -> LoadResult {
+    let Some(folder) = places.find() else {
+        log::write("The game's word files were not found.");
+        return Err(LoadFailure::NotFound);
+    };
+    let result = match WordList::load(&folder) {
+        Ok(list) if list.words().is_empty() => Err(changed("units.json has no words in it.")),
+        Ok(list) => Ok(list),
+        Err(error @ LoadError::Parse { .. }) => Err(changed(&format!("{error}."))),
+        Err(error) => Err(LoadFailure::Unusable(format!("{error}."))),
+    };
+    match &result {
+        Ok(list) => log::write(&format!(
+            "Loaded {} words from {}.",
+            list.words().len(),
+            folder.display()
+        )),
+        Err(failure) => log::write(&format!("Loading failed: {failure:?}")),
+    }
+    result
+}
+
+fn changed(what: &str) -> LoadFailure {
+    LoadFailure::Unusable(format!(
+        "A game update may have changed the word files, so check for a newer version of \
+         ToBCombos.\n\n{what}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
     fn a_missing_folder_is_reported_with_the_file_name() {
+        let places = Places {
+            only: Some("no-such-folder".into()),
+            ..Places::default()
+        };
         let (done, wait) = channel();
-        let loader = Loader::start(PathBuf::from("no-such-folder"), move || {
+        let loader = Loader::start(places, move || {
             let _ = done.send(());
         });
         wait.recv().unwrap();
-        let error = loader.poll().unwrap().unwrap_err();
+        let Err(LoadFailure::Unusable(error)) = loader.poll().unwrap() else {
+            panic!("should be unusable");
+        };
         assert!(error.contains("blacklist.txt"), "{error}");
+    }
+
+    #[test]
+    fn no_word_files_anywhere_is_its_own_failure() {
+        assert_eq!(load(&Places::default()).unwrap_err(), LoadFailure::NotFound);
+    }
+
+    #[test]
+    fn a_changed_format_is_explained() {
+        let folder = std::env::temp_dir().join(format!("tob-format-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for file in ["blacklist.txt", "cursed_words.txt"] {
+            fs::write(folder.join(file), "").unwrap();
+        }
+        let places = Places {
+            home: folder.clone(),
+            ..Places::default()
+        };
+        let renamed_kind = r#"{"units":[{"word":"cat","kind":"NEW","budget":1,"scrabble":5}]}"#;
+        for units in ["", "[]", r#"{"words":[]}"#, r#"{"units":[]}"#, renamed_kind] {
+            fs::write(folder.join("units.json"), units).unwrap();
+            let Err(LoadFailure::Unusable(text)) = load(&places) else {
+                panic!("{units:?} should be unusable");
+            };
+            assert!(text.contains("game update"), "{text}");
+            assert!(text.contains("units.json"), "{text}");
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

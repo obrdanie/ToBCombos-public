@@ -1,7 +1,8 @@
 //! Drawing code. Decisions about what to show live in `state` and `query`.
 
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align2, Color32, ComboBox, DragValue, FontId, Grid, Panel, RichText, Role, ScrollArea,
@@ -11,13 +12,19 @@ use eframe::egui::{
 use tob_core::{Kind, MAX_WORD_LEN, MIN_WORD_LEN, Word};
 
 use crate::details::{details, kind_name};
-use crate::files::Files;
+use crate::files::{Files, open_folder};
 use crate::game::{Game, ScanState};
 use crate::hotkey::Hotkey;
-use crate::loader::Loader;
+use crate::loader::{LoadFailure, Loader};
+use crate::log;
 use crate::query::{Filters, RepeatRule, Row, Sort};
+use crate::settings::{Settings, Store, Window};
 use crate::state::{State, UNSURE, View};
+use crate::words::{Places, in_or_below};
 
+/// How long the settings must stay the same before they are saved, so that dragging a value does not
+/// write the file many times a second.
+const SAVE_DELAY: Duration = Duration::from_secs(1);
 const ROW_HEIGHT: f32 = 22.0;
 /// Width and height of the coloured shape that shows a word's kind.
 const MARKER_SIZE: f32 = 9.0;
@@ -26,29 +33,62 @@ const SCRABBLE_RANGE: RangeInclusive<u32> = 0..=99;
 
 pub struct App {
     state: State,
-    folder: PathBuf,
+    /// Where to look for the word files.
+    places: Places,
+    /// Why the last chosen folder was refused.
+    folder_problem: Option<&'static str>,
+    /// Whether to ask for the game's folder at the end of this frame.
+    choose_folder: bool,
     loader: Option<Loader>,
     game: Game,
     hotkey: Hotkey,
+    /// The folder for saved screenshots.
+    captures: PathBuf,
+    /// Why the captures folder could not be shown.
+    open_problem: Option<String>,
     always_on_top: bool,
     focus_letters: bool,
     scroll_to_top: bool,
+    store: Store,
+    /// Settings that are not saved yet, and since when they have been the same.
+    unsaved: Option<(Settings, Instant)>,
+    /// Where the window last was while neither minimized nor maximized.
+    window: Option<Window>,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, files: Files) -> Self {
+    pub fn new(ctx: &egui::Context, files: Files, store: Store) -> Self {
         let repaint = ctx.clone();
-        let game = Game::start(files.captures, move || repaint.request_repaint());
-        let hotkey = Hotkey::start(files.settings, game.scan_trigger());
+        let game = Game::start(files.captures.clone(), move || repaint.request_repaint());
+        let saved = store.saved();
+        let hotkey = Hotkey::start(saved.scan_key.as_deref(), game.scan_trigger());
+        if let Some(error) = hotkey.error() {
+            log::write(error);
+        }
+        let mut state = State::new();
+        state.query.sort = saved.sort;
+        state.query.filters = saved.filters.clone();
         let mut app = Self {
-            state: State::new(),
-            folder: files.words,
+            state,
+            places: Places {
+                only: files.words,
+                chosen: saved.words_folder.clone(),
+                home: files.home,
+                steam: true,
+            },
+            folder_problem: None,
+            choose_folder: false,
             loader: None,
             game,
             hotkey,
-            always_on_top: false,
+            captures: files.captures,
+            open_problem: None,
+            always_on_top: saved.always_on_top,
             focus_letters: true,
             scroll_to_top: false,
+            window: saved.window,
+            store,
+            unsaved: None,
         };
         app.start_loading(ctx);
         app
@@ -57,7 +97,7 @@ impl App {
     fn start_loading(&mut self, ctx: &egui::Context) {
         self.state.start_loading();
         let ctx = ctx.clone();
-        self.loader = Some(Loader::start(self.folder.clone(), move || {
+        self.loader = Some(Loader::start(self.places.clone(), move || {
             ctx.request_repaint();
         }));
     }
@@ -67,6 +107,67 @@ impl App {
             self.loader = None;
             self.state.finish_loading(result);
         }
+    }
+
+    /// Uses a folder the user chose, if the word files are in it.
+    fn folder_chosen(&mut self, folder: &Path, ctx: &egui::Context) {
+        if in_or_below(folder).is_none() {
+            self.folder_problem = Some("The word files are not in that folder. Try another one.");
+            return;
+        }
+        self.folder_problem = None;
+        self.places.chosen = Some(folder.to_owned());
+        // The user's choice now counts for more than the command line.
+        self.places.only = None;
+        self.start_loading(ctx);
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            scan_key: Some(self.hotkey.kept().to_owned()),
+            always_on_top: self.always_on_top,
+            sort: self.state.query.sort,
+            filters: self.state.query.filters.clone(),
+            words_folder: self.places.chosen.clone(),
+            window: self.window,
+        }
+    }
+
+    fn track_window(&mut self, ctx: &egui::Context) {
+        ctx.input(|input| {
+            let view = input.viewport();
+            let special = [view.minimized, view.maximized, view.fullscreen];
+            if let (Some(outer), Some(inner)) = (view.outer_rect, view.inner_rect)
+                && !special.contains(&Some(true))
+            {
+                self.window = Some(Window {
+                    x: outer.left(),
+                    y: outer.top(),
+                    width: inner.width(),
+                    height: inner.height(),
+                });
+            }
+        });
+    }
+
+    /// Saves changed settings once they have stayed the same for a moment.
+    fn save_settings(&mut self, ctx: &egui::Context) {
+        let settings = self.settings();
+        if settings == *self.store.saved() {
+            self.unsaved = None;
+            return;
+        }
+        match &self.unsaved {
+            Some((waiting, since)) if *waiting == settings => {
+                if since.elapsed() >= SAVE_DELAY {
+                    self.store.save(settings);
+                    self.unsaved = None;
+                    return;
+                }
+            }
+            _ => self.unsaved = Some((settings, Instant::now())),
+        }
+        ctx.request_repaint_after(SAVE_DELAY);
     }
 
     /// Shows newly read letters. Works while the window is hidden.
@@ -280,7 +381,20 @@ impl App {
             if ui.add_enabled(!self.game.is_saving(), save).clicked() {
                 self.game.save_screenshot();
             }
+            let open = ui.button("Open folder");
+            if open
+                .on_hover_text("Shows your saved screenshots.")
+                .clicked()
+            {
+                self.open_problem = open_folder(&self.captures).err();
+            }
         });
+        for problem in [self.open_problem.as_deref(), self.store.error()]
+            .into_iter()
+            .flatten()
+        {
+            ui.colored_label(ui.visuals().error_fg_color, problem);
+        }
         if let Some(result) = self.game.save_result() {
             match result {
                 Ok(message) => ui.label(message),
@@ -328,9 +442,16 @@ impl App {
             View::Loading => message(ui, "Loading words…", |ui| {
                 ui.spinner();
             }),
-            View::Failed(error) => {
-                message(ui, "The word data could not be loaded.", |ui| {
-                    ui.label(error);
+            View::Failed(failure) => {
+                let (title, text) = failure_text(failure);
+                let problem = self.folder_problem;
+                message(ui, title, |ui| {
+                    ui.label(text);
+                    ui.add_space(8.0);
+                    if let Some(problem) = problem {
+                        ui.colored_label(ui.visuals().warn_fg_color, problem);
+                    }
+                    self.choose_folder |= ui.button("Choose the game's folder…").clicked();
                     retry = ui.button("Try again").clicked();
                 });
             }
@@ -384,13 +505,42 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_loader();
         self.poll_game();
+        self.track_window(ctx);
+        self.save_settings(ctx);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.show(ui);
+        if std::mem::take(&mut self.choose_folder) {
+            // The parent keeps the dialog in front, even with "Always on top".
+            let dialog = rfd::FileDialog::new()
+                .set_title("Choose the Towers of Babble folder")
+                .set_parent(frame);
+            if let Some(folder) = dialog.pick_folder() {
+                self.folder_chosen(&folder, ui.ctx());
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.store.save(self.settings());
+        log::write("Closed.");
+    }
+}
+
+/// A title and an explanation for the user.
+fn failure_text(failure: &LoadFailure) -> (&'static str, &str) {
+    match failure {
+        LoadFailure::NotFound => (
+            "Towers of Babble was not found.",
+            "ToBCombos uses the word list that comes with the game. To find the game's folder, \
+             right-click the game in Steam and choose Manage > Browse local files. Then choose \
+             that folder here.",
+        ),
+        LoadFailure::Unusable(text) => ("The word list could not be loaded.", text),
     }
 }
 
@@ -634,8 +784,6 @@ fn details_panel(ui: &mut Ui, word: &Word) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use tob_capture::{Event, Status};
 
     use super::*;
@@ -646,13 +794,20 @@ mod tests {
     fn app(hand: &str) -> App {
         App {
             state: ready(hand),
-            folder: PathBuf::new(),
+            places: Places::default(),
+            folder_problem: None,
+            choose_folder: false,
             loader: None,
             game: Game::default(),
             hotkey: Hotkey::default(),
+            captures: PathBuf::new(),
+            open_problem: None,
             always_on_top: false,
             focus_letters: true,
             scroll_to_top: false,
+            store: Store::default(),
+            unsaved: None,
+            window: None,
         }
     }
 
@@ -809,11 +964,49 @@ mod tests {
         assert!(has_text(&run(&ctx, &mut app, vec![]), "Loading words…"));
 
         app.loader = None;
-        app.state.finish_loading(Err("bad file".to_owned()));
+        app.state
+            .finish_loading(Err(LoadFailure::Unusable("bad file".to_owned())));
         assert!(has_text(&run(&ctx, &mut app, vec![]), "bad file"));
         click(&ctx, &mut app, "Try again");
         assert!(app.loader.is_some());
         assert_eq!(app.state.view(), View::Loading);
+    }
+
+    #[test]
+    fn a_missing_game_offers_a_folder_to_choose() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        app.state.finish_loading(Err(LoadFailure::NotFound));
+        click(&ctx, &mut app, "Choose the game's folder…");
+        assert!(std::mem::take(&mut app.choose_folder));
+
+        app.folder_chosen(Path::new("no-such-folder"), &ctx);
+        let refused = "The word files are not in that folder. Try another one.";
+        assert!(has_text(&run(&ctx, &mut app, vec![]), refused));
+        assert_eq!(app.settings().words_folder, None);
+
+        // The repo's root folder has copies of the files.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        app.folder_chosen(&root, &ctx);
+        assert_eq!(app.state.view(), View::Loading);
+        assert_eq!(app.settings().words_folder, Some(root));
+    }
+
+    #[test]
+    fn settings_are_saved_only_after_a_pause() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        app.store.save(app.settings());
+        app.state.query.filters.min_len = 7;
+        app.save_settings(&ctx);
+        app.save_settings(&ctx);
+        assert_eq!(app.store.saved().filters.min_len, 3);
+
+        let (_, since) = app.unsaved.as_mut().unwrap();
+        *since = Instant::now().checked_sub(SAVE_DELAY).unwrap();
+        app.save_settings(&ctx);
+        assert_eq!(app.store.saved().filters.min_len, 7);
+        assert!(app.unsaved.is_none());
     }
 
     #[test]

@@ -8,6 +8,7 @@
 | 3. Capture the game window | Done, 2026-12-26 | `phase-3-capture` |
 | 4. Read the letters | Done, 2026-12-26; labels not yet confirmed by the user | `phase-4-read-letters` |
 | 5. Scan with one press | Done, 2026-12-26; confirmed by the user | `phase-5-live-scanning` |
+| 6. Polish and release | Built, 2026-12-26; one check with the real game left | `phase-6-polish-release` |
 
 ## Phase 1: Word finder
 
@@ -471,3 +472,63 @@ real game, and other graphics cards.
   folder names left out. It checks for both and stops if either comes back.
 - The scan key is already saved. Add the other settings to `Settings` in `settings.rs`, and load and
   save it in one place, because `Hotkey` now writes the whole file.
+
+## Phase 6: Polish and release
+
+### Built
+
+- `settings.rs` keeps the scan key, filters, sort, always on top, window place and chosen folder in
+  `settings.json`. `Store` is the only thing that reads or writes it.
+- `words.rs` finds the word files: chosen folder, the app's folder, then Steam's libraries, which it
+  gets from the registry and `libraryfolders.vdf`.
+- `log.rs` writes `tobcombos.log`, including crashes. At 256 KB it becomes `tobcombos.old.log`.
+- **Open folder**, a folder picker for when the game is not found, and advice when the app's folder
+  cannot be written to.
+- Version 1.0.0, in the window title and the `.exe`. No console window in release builds. If the
+  window cannot open, a message box says so.
+- The icon: rows of letter tiles, longest first. `examples/build_icon.rs` draws it.
+- `README.md` rewritten for people who are not technical, with pictures in `docs/`.
+
+### Decisions
+
+- **Settings are saved after they have stayed the same for 1 second,** and on closing.
+- **A damaged settings file is kept** as `settings.damaged.json`, and the defaults are used.
+- **The window is only restored if its title bar would be on a screen.** The size of a maximized
+  window is not kept.
+- **Choosing the game's own folder works,** not only the folder the word files are in.
+- **The log never has letters or pictures,** but it has folder names, so Git ignores it.
+- **The README pictures show only ToBCombos,** never the game. The words come from a scan of a test
+  picture. The mouse pointer in `demo.gif` was drawn in, and the pauses are not real timings.
+
+### Final numbers
+
+| | Result |
+|---|---|
+| Accuracy | 246 of 246 held-out tiles (Phase 4, reader unchanged) |
+| Scan, start to letters (debug build, stand-in, 3 scans) | 168 to 253 ms |
+| Reading a picture, release build (Phase 4) | median 11 ms |
+| `.exe` size | 8.7 MB |
+| Private memory, words loaded | 191 MB |
+
+### Checks
+
+- `cargo fmt --check`, clippy with `-D warnings`, all ordinary tests and the 6 live tests pass.
+- The release `.exe`, in a folder outside the repo with no other files, and a stand-in window showing
+  a picture of the game: it found the word files in the second Steam library, scanned with the button
+  and with F8 while minimized, saved a screenshot next to itself, and **Open folder** showed it.
+- After a restart, the window's place and size and **Always on top** came back.
+- A damaged settings file, and a folder without write permission.
+- Game not found: checked in a debug build with the Steam search turned off, since the game is
+  installed here. A wrong folder was refused and the game's folder worked.
+
+### Still to check by hand
+
+- One scan of the real game with `dist\tobcombos.exe`.
+
+### Known problems
+
+- The `.exe` is not signed, so Windows may warn about it. The README explains this.
+- The README links to the Releases page, which is empty until a release is published. The repo is
+  also still private.
+- Untested: Windows 10, HDR, display scaling other than 100%, a second screen, and other graphics
+  cards.

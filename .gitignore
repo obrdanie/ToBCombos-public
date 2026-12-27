@@ -16,3 +16,10 @@
 !/crates/vision/templates.png
 # Made by build-release.ps1.
 /dist/
+# The app's log, when it is run from here.
+/tobcombos.log
+/tobcombos.old.log
+/settings.damaged.json
+# The app's own icon and pictures of the app itself. None of them show the game.
+!/crates/app/icon/icon.png
+!/docs/*.png
