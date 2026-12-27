@@ -90,7 +90,19 @@ impl WordList {
         let blacklist = read_word_set(&folder.join("blacklist.txt"))?;
         let cursed = read_word_set(&folder.join("cursed_words.txt"))?;
         let units = read_units(&folder.join("units.json"))?;
+        Ok(Self::new(units, &blacklist, &cursed))
+    }
 
+    /// Reads the text of the three files.
+    pub fn from_texts(units: &str, blacklist: &str, cursed: &str) -> serde_json::Result<Self> {
+        Ok(Self::new(
+            parse_units(units)?,
+            &word_set(blacklist),
+            &word_set(cursed),
+        ))
+    }
+
+    fn new(units: Vec<Unit>, blacklist: &HashSet<String>, cursed: &HashSet<String>) -> Self {
         let mut words: Vec<Word> = units
             .into_iter()
             .filter_map(|mut unit| {
@@ -114,7 +126,7 @@ impl WordList {
                 .then_with(|| a.unit.word.cmp(&b.unit.word))
         });
         let used = words.iter().map(|word| word.letters.used()).collect();
-        Ok(Self { words, used })
+        Self { words, used }
     }
 
     /// All playable words, in the default order.
@@ -148,26 +160,32 @@ fn read_text(path: &Path) -> Result<String, LoadError> {
     })
 }
 
-/// Reads a file with one word per line into a lowercase set.
 fn read_word_set(path: &Path) -> Result<HashSet<String>, LoadError> {
-    Ok(read_text(path)?
-        .lines()
+    Ok(word_set(&read_text(path)?))
+}
+
+/// Turns text with one word per line into a lowercase set.
+fn word_set(text: &str) -> HashSet<String> {
+    text.lines()
         .map(|line| line.trim().to_ascii_lowercase())
         .filter(|word| !word.is_empty())
-        .collect())
+        .collect()
 }
 
 fn read_units(path: &Path) -> Result<Vec<Unit>, LoadError> {
+    parse_units(&read_text(path)?).map_err(|source| LoadError::Parse {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn parse_units(text: &str) -> serde_json::Result<Vec<Unit>> {
     /// The file also has a `defaults` list, which is not needed.
     #[derive(Deserialize)]
     struct UnitsFile {
         units: Vec<Unit>,
     }
 
-    let file: UnitsFile =
-        serde_json::from_str(&read_text(path)?).map_err(|source| LoadError::Parse {
-            path: path.to_owned(),
-            source,
-        })?;
+    let file: UnitsFile = serde_json::from_str(text)?;
     Ok(file.units)
 }

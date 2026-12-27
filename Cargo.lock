@@ -2730,6 +2730,7 @@ name = "tob-app"
 version = "1.0.0"
 dependencies = [
  "eframe",
+ "flate2",
  "global-hotkey",
  "image",
  "rfd",

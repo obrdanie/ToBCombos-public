@@ -1,8 +1,10 @@
 //! Finds and loads the word data on a background thread.
 
+use std::io::Read;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
+use flate2::read::ZlibDecoder;
 use tob_core::{LoadError, WordList};
 
 use crate::log;
@@ -13,11 +15,15 @@ pub type LoadResult = Result<WordList, LoadFailure>;
 /// Why there are no words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadFailure {
-    /// The game's files are not in any of the usual places.
-    NotFound,
-    /// They were found, but could not be used. The text is for the user.
+    /// The game's files were found, but could not be used. The text is for the user.
     Unusable(String),
 }
+
+/// The game's word files as they were when this version was made, for PCs without the game. The
+/// large one is packed by `build.rs`.
+const UNITS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/units.json.zlib"));
+const BLACKLIST: &str = include_str!("../../../blacklist.txt");
+const CURSED: &str = include_str!("../../../cursed_words.txt");
 
 /// A load in progress.
 pub struct Loader(Receiver<LoadResult>);
@@ -52,8 +58,12 @@ impl Loader {
 
 fn load(places: &Places) -> LoadResult {
     let Some(folder) = places.find() else {
-        log::write("The game's word files were not found.");
-        return Err(LoadFailure::NotFound);
+        let result = built_in();
+        log::write(match &result {
+            Ok(_) => "The game's word files were not found. Using the built-in words.",
+            Err(_) => "The built-in words could not be read.",
+        });
+        return result;
     };
     let result = match WordList::load(&folder) {
         Ok(list) if list.words().is_empty() => Err(changed("units.json has no words in it.")),
@@ -72,6 +82,17 @@ fn load(places: &Places) -> LoadResult {
     result
 }
 
+fn built_in() -> LoadResult {
+    let mut units = String::new();
+    ZlibDecoder::new(UNITS)
+        .read_to_string(&mut units)
+        .map_err(|error| error.to_string())
+        .and_then(|_| {
+            WordList::from_texts(&units, BLACKLIST, CURSED).map_err(|error| error.to_string())
+        })
+        .map_err(|error| LoadFailure::Unusable(format!("The built-in words are damaged: {error}.")))
+}
+
 fn changed(what: &str) -> LoadFailure {
     LoadFailure::Unusable(format!(
         "A game update may have changed the word files, so check for a newer version of \
@@ -84,6 +105,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::state::tests::LIST;
 
     #[test]
     fn a_missing_folder_is_reported_with_the_file_name() {
@@ -103,8 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn no_word_files_anywhere_is_its_own_failure() {
-        assert_eq!(load(&Places::default()).unwrap_err(), LoadFailure::NotFound);
+    fn without_the_game_the_built_in_words_are_the_same() {
+        let list = load(&Places::default()).unwrap();
+        assert!(list.words() == LIST.words());
     }
 
     #[test]

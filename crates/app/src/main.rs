@@ -15,7 +15,9 @@ mod query;
 mod scan;
 mod settings;
 mod state;
+mod theme;
 mod ui;
+mod widgets;
 mod words;
 
 use std::process::ExitCode;
@@ -35,7 +37,7 @@ fn main() -> ExitCode {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([440.0, 680.0])
-        .with_min_inner_size([360.0, 420.0]);
+        .with_min_inner_size([360.0, 480.0]);
     match eframe::icon_data::from_png_bytes(include_bytes!("../icon/icon.png")) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(error) => log::write(&format!("The icon could not be used: {error}")),

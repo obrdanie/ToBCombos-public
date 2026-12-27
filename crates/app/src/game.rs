@@ -133,6 +133,11 @@ impl Game {
         self.lock().save_result.clone()
     }
 
+    /// Whether the game's window can be scanned.
+    pub fn is_found(&self) -> bool {
+        matches!(self.lock().status, Some(Status::Ready | Status::Capturing))
+    }
+
     pub fn status_text(&self) -> String {
         match &self.lock().status {
             None => "Looking for the game…".to_owned(),
