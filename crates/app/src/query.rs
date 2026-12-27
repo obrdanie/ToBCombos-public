@@ -306,7 +306,37 @@ pub struct Results {
     pub spellable: usize,
 }
 
+/// What one more letter in the hand would add.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gain {
+    pub letter: char,
+    /// How many more words there would be.
+    pub words: usize,
+    /// The longest of those, as a position in [`WordList::words`].
+    pub longest: usize,
+}
+
 impl Query {
+    /// The letters that would add words, with those that add the most first.
+    pub fn gains(&self, list: &WordList) -> Vec<Gain> {
+        let wanted = Wanted::new(&self.filters);
+        let mut gains: [Option<Gain>; 26] = [None; 26];
+        for (index, word, letter) in list.one_letter_away(&self.hand) {
+            if self.filters.allow(word, &wanted) {
+                // The words come longest first.
+                let gain = gains[letter as usize - 'A' as usize].get_or_insert(Gain {
+                    letter,
+                    words: 0,
+                    longest: index,
+                });
+                gain.words += 1;
+            }
+        }
+        let mut gains: Vec<_> = gains.into_iter().flatten().collect();
+        gains.sort_by_key(|gain| std::cmp::Reverse(gain.words));
+        gains
+    }
+
     pub fn run(&self, list: &WordList) -> Results {
         let wanted = Wanted::new(&self.filters);
         let mut spellable = 0;
@@ -627,6 +657,38 @@ mod tests {
     }
 
     #[test]
+    fn one_more_letter_adds_as_many_words_as_a_search_with_it() {
+        type Change = fn(&mut Query);
+        let changes: [Change; 3] = [
+            |_| {},
+            |q| q.filters.kinds.mods = false,
+            |q| {
+                q.filters.min_len = 5;
+                q.filters.ends_with = "s".to_owned();
+            },
+        ];
+        for hand in ["bdgorstu", "retains", MIXED, "zq", ""] {
+            for change in changes {
+                let before = run(hand, change).len();
+                let gains = query(hand, change).gains(&LIST);
+                assert!(gains.is_sorted_by_key(|gain| Reverse(gain.words)));
+                for letter in 'A'..='Z' {
+                    let after = run(&format!("{hand}{letter}"), change);
+                    let gain = gains.iter().find(|gain| gain.letter == letter);
+                    assert_eq!(gain.map_or(0, |gain| gain.words), after.len() - before);
+                    if let Some(gain) = gain {
+                        let longest = &LIST.words()[gain.longest];
+                        let old = run(hand, change);
+                        assert_eq!(after.iter().find(|w| !old.contains(w)), Some(&longest));
+                    }
+                }
+            }
+        }
+        let gains = query("bdgorstu", |_| {}).gains(&LIST);
+        assert_eq!((gains[0].letter, gains[0].words), ('E', 305));
+    }
+
+    #[test]
     fn quest_patterns() {
         let words = |pattern| run(MIXED, |q| q.filters.pattern = pattern);
         let palindromes = words(Pattern::Palindrome);
@@ -685,6 +747,12 @@ mod tests {
             times.sort();
             println!("{name}: median {:.1?}, worst {:.1?}", times[7], times[14]);
         };
+        let hand = "abcdefghijklmnopqrstuvwxyzaeiorstn";
+        // Loads the words first.
+        assert!(!LIST.words().is_empty());
+        let start = std::time::Instant::now();
+        std::hint::black_box(query(hand, |_| {}).gains(&LIST));
+        println!("One more letter: {:.1?}", start.elapsed());
         for sort in Sort::ALL {
             time(&format!("{sort:?}"), &|q| q.sort = sort);
         }

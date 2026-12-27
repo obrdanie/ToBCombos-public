@@ -170,6 +170,22 @@ impl WordList {
             .filter(move |(_, (used, word))| *used & missing == 0 && word.letters.fits_in(&hand))
             .map(|(index, (_, word))| (index, word))
     }
+
+    /// The words that lack exactly one letter of `hand`, in the default order, with each word's
+    /// position in [`Self::words`] and the letter, in capitals.
+    pub fn one_letter_away(&self, hand: &str) -> impl Iterator<Item = (usize, &Word, char)> {
+        let hand = LetterCounts::new(hand);
+        let missing = !hand.used();
+        self.used
+            .iter()
+            .zip(&self.words)
+            .enumerate()
+            .filter(move |(_, (used, _))| (*used & missing).count_ones() <= 1)
+            .filter_map(move |(index, (_, word))| {
+                let letter = word.letters.only_missing(&hand)?;
+                Some((index, word, char::from(b'A' + letter as u8)))
+            })
+    }
 }
 
 fn read_text(path: &Path) -> Result<String, LoadError> {

@@ -188,6 +188,24 @@ pub fn chip(ui: &mut Ui, on: &mut bool, label: &str, kind: Option<Kind>) -> Resp
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// One of several views, underlined while it is the one shown.
+pub fn tab(ui: &mut Ui, label: &str, on: bool) -> Response {
+    let size = vec2(width(ui, label, bold(BODY)), CONTROL);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, label));
+    let lit = ui.ctx().animate_bool_responsive(response.id.with("on"), on);
+    let color = MUTED.lerp_to_gamma(TEXT, lit.max(hover(ui, &response)));
+    let center = rect.center();
+    ui.painter()
+        .text(center, Align2::CENTER_CENTER, label, bold(BODY), color);
+    let half = rect.width() / 2.0 * lit;
+    let line = Stroke::new(2.0, AMBER.gamma_multiply(lit));
+    ui.painter()
+        .hline(center.x - half..=center.x + half, rect.bottom() - 1.0, line);
+    focus_ring(ui, &response, rect);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// Opens or closes the filters, and says how many are in use.
 pub fn filters_button(ui: &mut Ui, open: &mut bool, active: usize) {
     let label = "Filters";
@@ -253,7 +271,7 @@ pub fn paint_marker(painter: &Painter, center: Pos2, kind: Kind) {
 }
 
 /// One letter tile. `size` is its width and height.
-fn paint_tile(painter: &Painter, center: Pos2, size: f32, letter: char, fill: Color32) {
+pub fn paint_tile(painter: &Painter, center: Pos2, size: f32, letter: char, fill: Color32) {
     let rect = Rect::from_center_size(center, Vec2::splat(size));
     let radius = size * 0.2;
     // A darker lower edge gives the tile some thickness.

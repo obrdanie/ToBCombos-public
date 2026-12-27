@@ -7,8 +7,9 @@ version = "1.0.0"
 edition = "2024"
 publish = false
 
-# Reading pictures is very slow without optimization, and the tests read hundreds.
+# Reading pictures and finding combos are very slow without optimization, and the tests do both often.
 [profile.dev.package]
+tob-core = { opt-level = 2 }
 tob-vision = { opt-level = 2 }
 image = { opt-level = 2 }
 png = { opt-level = 2 }
