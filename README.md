@@ -61,16 +61,11 @@ Still stuck? [Open an issue](https://github.com/obrdanie/ToBCombos-public/issues
 happened. The file `tobcombos.log`, next to the app, often says why. It can contain folder names from
 your PC, so read it before you share it.
 
-## Is it safe?
+## Good to know
 
-- It only **looks** at the game, by taking one screenshot each time you scan. It never clicks, types or
-  changes anything in the game.
-- It never connects to the internet.
-- It keeps everything in its own folder: your settings, a small log, and any screenshots you save. To
-  remove the app, delete that folder.
-
-**Before you use it:** this is an unofficial fan project, not connected to the game's developer. The
-game has online leaderboards, so check what the developer says about helper tools.
+- This is an unofficial fan project, not connected to the game's developer. The game has online
+  leaderboards, so check what the developer says about helper tools.
+- To remove the app, delete its folder. Everything it saves is in there.
 
 ## Known limits
 
