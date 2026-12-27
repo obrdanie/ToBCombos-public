@@ -11,6 +11,7 @@ use eframe::egui::{
 use tob_core::{Kind, MAX_WORD_LEN, MIN_WORD_LEN, Word};
 
 use crate::details::{details, kind_name};
+use crate::files::Files;
 use crate::game::{Game, ScanState};
 use crate::hotkey::Hotkey;
 use crate::loader::Loader;
@@ -35,14 +36,13 @@ pub struct App {
 }
 
 impl App {
-    /// The scan key is kept in the `settings` file, if one is given.
-    pub fn new(ctx: &egui::Context, folder: PathBuf, settings: Option<PathBuf>) -> Self {
+    pub fn new(ctx: &egui::Context, files: Files) -> Self {
         let repaint = ctx.clone();
-        let game = Game::start(move || repaint.request_repaint());
-        let hotkey = Hotkey::start(settings, game.scan_trigger());
+        let game = Game::start(files.captures, move || repaint.request_repaint());
+        let hotkey = Hotkey::start(files.settings, game.scan_trigger());
         let mut app = Self {
             state: State::new(),
-            folder,
+            folder: files.words,
             loader: None,
             game,
             hotkey,
@@ -804,7 +804,8 @@ mod tests {
     #[test]
     fn a_failed_load_shows_the_reason_and_can_be_retried() {
         let ctx = egui::Context::default();
-        let mut app = App::new(&ctx, PathBuf::from("no-such-folder"), None);
+        let mut app = app("");
+        app.start_loading(&ctx);
         assert!(has_text(&run(&ctx, &mut app, vec![]), "Loading words…"));
 
         app.loader = None;

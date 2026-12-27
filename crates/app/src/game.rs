@@ -22,6 +22,7 @@ struct Shared {
     status: Option<Status>,
     saving: bool,
     save_result: Option<Result<String, String>>,
+    /// Where screenshots are saved.
     folder: PathBuf,
     scan: ScanState,
     /// Newly read letters that the GUI has not collected.
@@ -47,7 +48,7 @@ impl Default for Game {
                 status: None,
                 saving: false,
                 save_result: None,
-                folder: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../captures"),
+                folder: PathBuf::from("captures"),
                 scan: ScanState::default(),
                 hand: None,
             })),
@@ -56,10 +57,12 @@ impl Default for Game {
 }
 
 impl Game {
-    /// Starts looking for the game. Captures nothing until asked. `on_change` runs on the
-    /// capture thread when there is something new to show.
-    pub fn start(on_change: impl Fn() + Send + 'static) -> Self {
-        Self::start_for(GAME_PROCESS, on_change)
+    /// Starts looking for the game. Captures nothing until asked. Screenshots are saved in
+    /// `captures`. `on_change` runs on the capture thread when there is something new to show.
+    pub fn start(captures: PathBuf, on_change: impl Fn() + Send + 'static) -> Self {
+        let game = Self::start_for(GAME_PROCESS, on_change);
+        game.lock().folder = captures;
+        game
     }
 
     /// The same for any program.

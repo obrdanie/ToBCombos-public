@@ -5,6 +5,8 @@
 /units.json
 /blacklist.txt
 /cursed_words.txt
+# Made by the app when it is run from here.
+/settings.json
 # Pictures of the game must never be committed: this repo is meant to be public.
 /captures/
 *.png
@@ -12,3 +14,5 @@
 *.jpeg
 # Letter shapes built into the program, not a screenshot.
 !/crates/vision/templates.png
+# Made by build-release.ps1.
+/dist/

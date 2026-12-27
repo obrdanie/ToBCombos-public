@@ -39,17 +39,18 @@ impl Default for Hotkey {
 }
 
 impl Hotkey {
-    /// Uses the key saved in `file`, if there is one.
+    /// Uses the key saved in `file`, which is created if it is missing.
     ///
     /// Must be called on the thread that runs the window. `on_press` runs there too, even while
     /// the window is minimized.
-    pub fn start(file: Option<PathBuf>, on_press: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn start(file: PathBuf, on_press: impl Fn() + Send + Sync + 'static) -> Self {
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed {
                 on_press();
             }
         }));
-        let mut hotkey = Self::saved(file);
+        let mut hotkey = Self::saved(Some(file));
+        hotkey.create_file();
         match GlobalHotKeyManager::new() {
             Ok(manager) => hotkey.manager = Some(manager),
             Err(error) => hotkey.error = Some(format!("The scan key does not work: {error}")),
@@ -67,6 +68,13 @@ impl Hotkey {
         }
         hotkey.file = file;
         hotkey
+    }
+
+    /// Gives the user a settings file to find and edit. Never replaces one, even a damaged one.
+    fn create_file(&mut self) {
+        if self.file.as_ref().is_some_and(|file| !file.exists()) {
+            self.save();
+        }
     }
 
     /// Keeps the key for next time.
@@ -226,6 +234,19 @@ mod tests {
             let name = Hotkey::saved(Some(file.clone())).name;
             assert_eq!(name, DEFAULT, "{damaged}");
         }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_missing_settings_file_is_created_but_never_replaced() {
+        let folder = std::env::temp_dir().join(format!("tob-new-file-{}", std::process::id()));
+        let file = folder.join("settings.json");
+        Hotkey::saved(Some(file.clone())).create_file();
+        assert_eq!(Settings::load(&file).scan_key.as_deref(), Some(DEFAULT));
+
+        std::fs::write(&file, "{ a typing mistake").unwrap();
+        Hotkey::saved(Some(file.clone())).create_file();
+        assert_eq!(std::fs::read(&file).unwrap(), b"{ a typing mistake");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
