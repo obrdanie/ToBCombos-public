@@ -17,9 +17,10 @@ You need Windows 11. Windows 10 is untested. To read your letters from the scree
 *Towers of Babble* running. Without the game, you can type letters yourself.
 
 1. Open the [Releases page](https://github.com/obrdanie/ToBCombos-public/releases) and download
-   `tobcombos.exe`.
-2. Put it in a folder of its own, for example `Documents\ToBCombos`. The app keeps its files there.
-3. Double-click it. There is nothing to install.
+   the newest `ToBCombos` zip file, such as `ToBCombos-1.0.0.zip`.
+2. Right-click it, choose **Extract All**, and pick a place for it, for example `Documents`. The app
+   keeps its files in the extracted `ToBCombos` folder.
+3. Open that folder and double-click `tobcombos.exe`. There is nothing to install.
 4. Start the game and enter a level. When you can see your letters, press **F8**.
 
 That's it. Your words appear in the ToBCombos window. Press F8 again whenever your letters change.
