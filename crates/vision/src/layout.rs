@@ -21,8 +21,6 @@ const SLOT_STEP: (f32, f32) = (85.4, 86.0);
 const TYPED_MIDDLE: (f32, f32) = (1325.0, 1065.5);
 const TYPED_SIZE: f32 = 94.0;
 const TYPED_STEP: f32 = 106.6;
-/// Everything that is ever looked at, as left, top and right. It reaches down to the bottom edge.
-const HAND_AREA: (f32, f32, f32) = (505.0, 990.0, 2225.0);
 /// The panel is unreadably dark below this.
 const DARKEST_PANEL: f32 = 60.0;
 
@@ -53,20 +51,6 @@ impl Rect {
     }
 }
 
-/// The part of a picture of this size that decides the reading: the rack and the typed word.
-/// Two pictures of the same size that are equal there give the same letters.
-pub fn hand_area(width: u32, height: u32) -> Rect {
-    let layout = Layout::expected(width as f32, height as f32);
-    let (left, top) = layout.place(HAND_AREA.0, HAND_AREA.1);
-    let (right, bottom) = layout.place(HAND_AREA.2, DESIGN.1);
-    Rect {
-        left,
-        top,
-        width: right - left,
-        height: bottom - top,
-    }
-}
-
 /// The rack's place in one picture.
 pub struct Layout {
     scale: f32,
@@ -77,24 +61,19 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// Where the rack should be in a picture of this size, without looking at it.
-    fn expected(width: f32, height: f32) -> Self {
-        let scale = (width / DESIGN.0).min(height / DESIGN.1);
-        Self {
-            scale,
-            left: (width - DESIGN.0 * scale) / 2.0,
-            bottom: height,
-            panel: [0.0; 3],
-        }
-    }
-
     /// Finds the rack panel, or gives `None` if it is not on screen or something covers it.
     pub fn find(image: &RgbaImage) -> Option<Self> {
         let (width, height) = (image.width() as f32, image.height() as f32);
         if width < 320.0 || height < 180.0 {
             return None;
         }
-        let mut layout = Self::expected(width, height);
+        let scale = (width / DESIGN.0).min(height / DESIGN.1);
+        let mut layout = Self {
+            scale,
+            left: (width - DESIGN.0 * scale) / 2.0,
+            bottom: height,
+            panel: [0.0; 3],
+        };
 
         // The strips above, between and below the slot rows are always plain panel.
         let strips: Vec<Colour> = [1241.0, 1430.0]

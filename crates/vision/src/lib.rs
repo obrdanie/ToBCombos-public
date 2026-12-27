@@ -13,6 +13,6 @@ mod templates;
 
 pub use debug::annotate;
 pub use image::RgbaImage;
-pub use layout::{Rect, hand_area};
+pub use layout::Rect;
 pub use reader::{Guess, Reading, Slot, SlotContent, Tile, read, read_with};
 pub use templates::{TemplateError, Templates};

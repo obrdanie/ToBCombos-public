@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::game::Game;
-use crate::scan::{Letter, Mode, Problem};
+use crate::scan::{Letter, Problem};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -52,7 +52,7 @@ fn letters(game: &Game) -> Option<String> {
 
 #[test]
 #[ignore = "opens a window"]
-fn live_scanning_and_following() {
+fn live_scanning() {
     let first = fixture("test-small-1.png");
     let (width, height) = first.dimensions();
     let hwnd = support::open("ToBCombos live test", width as i32, height as i32, false);
@@ -70,35 +70,44 @@ fn live_scanning_and_following() {
         (state.problem == Some(wanted)).then_some(())
     };
 
-    // Nothing is captured in Manual mode until asked.
+    // Nothing is captured until asked.
     sleep(Duration::from_millis(1500));
     assert_eq!(game.status_text(), "Game found");
     assert_eq!(letters(&game), None);
 
-    // The window does not redraw itself, which is the slowest case for a scan.
-    for round in ["first scan", "second scan"] {
+    for (name, expected) in [
+        ("test-small-1.png", "VGNEOXTRHAGU"),
+        ("test-small-2.png", "MTILTSOJRVYS"),
+    ] {
+        show(&fixture(name));
+        sleep(Duration::from_millis(300));
         game.scan();
-        assert_eq!(wait(round, || letters(&game)), "VGNEOXTRHAGU");
+        assert_eq!(wait("scan", || letters(&game)), expected);
+        // Capturing stops by itself after the one picture.
+        wait("capture stops", || {
+            (game.status_text() == "Game found").then_some(())
+        });
     }
-    wait("capture stops", || {
-        (game.status_text() == "Game found").then_some(())
-    });
 
-    game.set_mode(Mode::Auto);
-    wait("auto starts", || letters(&game));
-    show(&fixture("test-small-2.png"));
-    let hand = wait("auto sees a new hand", || letters(&game));
-    assert_eq!(hand, "MTILTSOJRVYS");
     show(&RgbaImage::new(width, height));
-    wait("auto sees no rack", || problem(Problem::NoRack));
+    sleep(Duration::from_millis(300));
+    game.scan();
+    wait("scan sees no rack", || problem(Problem::NoRack));
+
     let window = HWND(hwnd as *mut _);
     let _ = unsafe { ShowWindow(window, SW_MINIMIZE) };
-    wait("auto sees minimized", || problem(Problem::Minimized));
+    sleep(Duration::from_millis(500));
+    game.scan();
+    wait("scan sees minimized", || problem(Problem::Minimized));
     show(&first);
     let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
-    assert_eq!(wait("auto recovers", || letters(&game)), "VGNEOXTRHAGU");
+    sleep(Duration::from_millis(500));
+    game.scan();
+    assert_eq!(
+        wait("scan after restoring", || letters(&game)),
+        "VGNEOXTRHAGU"
+    );
 
-    game.set_mode(Mode::Manual);
     let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     sleep(Duration::from_millis(500));
     game.scan();

@@ -19,7 +19,7 @@ Before Phases 2b, 4 and 5, check **What you need to provide** in that phase.
 | 2b | First look at the game screen | Screenshots only |
 | 3 | Captures the game window | Yes |
 | 4 | Turns a screenshot into letters | Screenshots only |
-| 5 | Scan on request, or live updates while you play | Yes |
+| 5 | One press takes a screenshot and lists the words | Yes |
 | 6 | Settings, polish and a release `.exe` | Yes |
 
 ---
@@ -61,8 +61,8 @@ code, so switching later means replacing only the UI crate.
 3. They press **Scan** or a hotkey. It finds the game window and reads the letters in their hand.
 4. It lists the playable words, longest first.
 
-That is Manual mode, the default. In Auto mode it scans by itself and updates when the hand
-changes.
+Each press takes one screenshot. The app never captures by itself: automatic scanning was built and
+then removed on 2026-12-26, because it used more of the graphics card than the user wanted.
 
 It must keep working while its own window is minimized or while other windows cover the
 game. If the **game** is minimized there is no picture to read: show that status and keep
@@ -279,8 +279,8 @@ measure accuracy; those need lossless PNGs from the app's own capture.
 - `crates/capture`, using Windows Graphics Capture through `windows-capture`.
 - Find the window by process name, `TowersOfBabble.exe`. Do not rely on the title alone.
 - Return plain RGBA images. Support both a single capture on request and continuous capture
-  about twice a second, not at full frame rate. Phase 5 uses the first for Manual mode and the
-  second for Auto mode.
+  about twice a second, not at full frame rate. Since 2026-12-26 the
+  app only uses the first.
 - States: not running, minimized, capturing and failed. Recover by itself when the game
   starts, closes, resizes or is restored.
 - Correct handling of display scaling, row padding in frames, and window borders.
@@ -353,7 +353,7 @@ If a target is missed, report the real numbers and the failing tiles. Do not low
 
 ---
 
-## Phase 5: Scanning and live updates
+## Phase 5: Scan with one press
 
 **Goal:** the full product flow, with no typing.
 
@@ -361,32 +361,22 @@ If a target is missed, report the real numbers and the failing tiles. Do not low
 compare the app with your hand.
 
 **Build**
-- A pipeline on background threads: capture, recognize, solve, update the GUI. Keep only the
-  newest frame so a slow step never builds a backlog.
-- Skip recognition when the rack area has not changed.
-- An **Auto / Manual** switch. **Manual is the default.** Both modes use the same pipeline.
-- Manual mode: read the game only when the user presses **Scan** or the hotkey. Capture nothing
-  between scans. A scan replaces the letters, including any the user edited.
-- Auto mode: follow the game. Editing the letters pauses it, and a **Resume** button continues.
-  Never overwrite the user's edits while paused.
-- Accept a hand only after two matching reads in a row, so animations cause no wrong letters.
-  A manual scan captures until two reads match, then stops. If none match within about 2
-  seconds, or no rack is visible, say so and keep the last results.
+- A **Scan** button and a configurable global hotkey. Each press takes one screenshot, reads it
+  and updates the words. Capture nothing at any other time, and never repeatedly.
+- A scan replaces the letters, including any the user edited. Editing cancels a scan in progress.
+- If there is no rack or no picture, say so, keep the last results and mark them as old.
 - Highlight uncertain letters and make them quick to correct.
-- The hand is the rack plus the typed word. Typing only moves tiles between the two, so it
-  must not change the results.
-- When no rack is visible, keep the last results and mark them as old.
-- A global hotkey to scan, in either mode. It must be configurable, because the game uses the letter keys,
-  Space and Enter.
+- The hand is the rack plus the typed word.
+- Capture and reading run on a background thread.
+- The hotkey must be configurable, because the game uses the letter keys, Space and Enter.
 
 **Done when**
-- [ ] First run starts in Manual, and nothing is captured until **Scan** or the hotkey is used.
+- [ ] Nothing is captured until **Scan** or the hotkey is used, and capturing stops after one picture.
 - [ ] The hotkey scans while the game has the keyboard focus.
-- [ ] A manual scan shows its results within about 1.5 seconds.
-- [ ] In Auto, the list updates within about 1.5 seconds of the hand changing.
+- [ ] A scan shows its results within about 1.5 seconds.
 - [ ] Twenty different hands were compared with the game, and the results recorded.
 - [ ] It works after ToBCombos has been minimized and restored.
-- [ ] It ran in Auto for 30 minutes without growing memory or a visible effect on the game.
+- [ ] The user is comfortable with the graphics card use.
 
 ---
 
@@ -395,7 +385,7 @@ compare the app with your hand.
 **Goal:** something you can double-click and forget about.
 
 **Build**
-- Saved settings: Auto or Manual, filters, sort, always on top, hotkey, window position and data folder.
+- Saved settings: filters, sort, always on top, hotkey, window position and data folder.
   A damaged settings file falls back to defaults.
 - Find the word data in this order: chosen folder, then Steam's library folders, then the
   repo copies during development. Reading the game's own files picks up its word updates.

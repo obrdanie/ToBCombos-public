@@ -153,9 +153,6 @@ impl Worker {
                 Ok(Message::Continuous(interval)) => {
                     self.continuous = interval;
                     self.failure = None;
-                    if interval.is_some() {
-                        self.next_search = Instant::now();
-                    }
                 }
                 Ok(Message::PictureReady) => self.deliver(),
                 Err(RecvTimeoutError::Timeout) => {}
