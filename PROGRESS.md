@@ -64,7 +64,7 @@ None.
 
 - `crates/app` (package `tob-app`, program `tobcombos.exe`), using `eframe` 0.38.1.
 - Run it with `cargo run --release -p tob-app`. An optional argument is the word data
-  folder; without it, the app looks in this repo's root folder, where the word files have to be copied.
+  folder; without it, the app looks in this repo's `words` folder.
 - `loader.rs` loads on a background thread, `query.rs` filters, sorts and groups, `state.rs`
   holds the app state, `details.rs` turns a word's data into text, and `ui.rs` only draws.
 - Added to `tob-core`: `WordList::matches`, `LetterCounts::total` and
@@ -563,9 +563,9 @@ pointer, scanning a test picture. The mouse pointer was drawn in.
 
 - **The app works without the game,** except for scanning. If no word files are found, it uses the copy
   that was built in.
-- **The three word files are in the repo's root folder,** unchanged from the game, and are no longer
+- **The three word files are in the repo's `words` folder,** unchanged from the game, and are no longer
   ignored by Git. This was the user's decision. `build.rs` packs `units.json` from 33 MB to about 3 MB.
 - **The player's own game files still come first,** because they are current. Newer files next to the
-  `.exe` also come before the built-in ones.
+  `.exe`, or in a `words` folder there, also come before the built-in ones.
 - **After a game update,** copy the three files over the old ones and build again.
 - "Towers of Babble was not found" is gone, because it can no longer happen.

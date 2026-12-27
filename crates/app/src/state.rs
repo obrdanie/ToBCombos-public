@@ -179,8 +179,8 @@ pub mod tests {
 
     /// The game's real words, loaded once for all tests.
     pub static LIST: LazyLock<WordList> = LazyLock::new(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        WordList::load(&root).expect("copy units.json, blacklist.txt and cursed_words.txt into the repo root (see README.md)")
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../words");
+        WordList::load(&folder).expect("the repo's words folder should have the game's word files")
     });
 
     pub fn ready(hand: &str) -> State {

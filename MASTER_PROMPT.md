@@ -80,7 +80,7 @@ the last result.
 - Install folder: `steamapps\common\Towers of Babble` in a Steam library.
 - Word data is in `TowersOfBabble_Data\StreamingAssets` under that folder. For
   development, copy `units.json`, `blacklist.txt` and `cursed_words.txt` from there into this
-  repo's root.
+  repo's `words` folder.
 - `units.json` is about 33 MB: `{"units": [...], "defaults": [...]}`. Ignore `defaults`.
 - All 195,492 unit words are unique, lowercase and a-z only.
 - Every unit has `word`, `kind`, `budget` and `scrabble`. Other fields are optional.
@@ -391,7 +391,7 @@ compare the app with your hand.
 - Saved settings: filters, sort, always on top, hotkey, window position and data folder.
   A damaged settings file falls back to defaults.
 - Find the word data in this order: chosen folder, then next to the `.exe` (the repo's
-  root folder under `cargo run`), then Steam's library folders. Reading the game's own files picks up its word updates.
+  `words` folder under `cargo run`), then Steam's library folders. Reading the game's own files picks up its word updates.
 - If the word files change format, explain the problem instead of crashing.
 - A log file with a size limit. No screenshots unless the user saves one.
 - Screenshots are saved in a `captures` folder next to the `.exe`, found at run time. `cargo run`

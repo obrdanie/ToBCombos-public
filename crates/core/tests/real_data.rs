@@ -1,5 +1,4 @@
-//! Checks against the game's real word files. They are not in the repo: copy them into its root
-//! folder first, as README.md describes.
+//! Checks against the game's real word files, which are in the repo's `words` folder.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -7,10 +6,8 @@ use std::sync::LazyLock;
 use tob_core::{Kind, WordList};
 
 static LIST: LazyLock<WordList> = LazyLock::new(|| {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    WordList::load(&root).expect(
-        "copy units.json, blacklist.txt and cursed_words.txt into the repo root (see README.md)",
-    )
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../words");
+    WordList::load(&folder).expect("the repo's words folder should have the game's word files")
 });
 
 fn solve(hand: &str) -> Vec<&'static str> {

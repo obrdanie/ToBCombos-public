@@ -2,6 +2,6 @@
 * text=auto
 
 # The game's word files stay exactly as they are in the game.
-/units.json -text -diff
-/blacklist.txt -text
-/cursed_words.txt -text
+/words/units.json -text -diff
+/words/blacklist.txt -text
+/words/cursed_words.txt -text

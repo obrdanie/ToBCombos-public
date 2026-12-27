@@ -5,8 +5,8 @@ use std::{env, fs, io};
 
 use flate2::{Compression, write::ZlibEncoder};
 
-/// The game's own file, in the repo's root folder.
-const UNITS: &str = "../../units.json";
+/// The game's own file, in the repo's `words` folder.
+const UNITS: &str = "../../words/units.json";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

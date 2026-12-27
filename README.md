@@ -98,12 +98,13 @@ The game's word files are found through Steam. To use other copies, give their f
 
 The app looks for `units.json`, `blacklist.txt` and `cursed_words.txt` in the folder you chose, then in
 its own folder, then in Steam's libraries. If they are nowhere, it uses the copy that was
-built in. Under `cargo run`, its own folder is this repo's root folder.
+built in. Under `cargo run`, it uses the ones in this repo's
+[words](words) folder.
 
 ### After a game update
 
 Copy those three files from `TowersOfBabble_Data\StreamingAssets` in the game's folder over the ones in
-this repo's root folder, commit them and build again. The build packs them into the `.exe`. They are the
+this repo's [words](words) folder, commit them and build again. The build packs them into the `.exe`. They are the
 work of the game's developer, not of this project.
 
 ### Build an `.exe` to share

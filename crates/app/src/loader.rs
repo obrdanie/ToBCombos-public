@@ -22,8 +22,8 @@ pub enum LoadFailure {
 /// The game's word files as they were when this version was made, for PCs without the game. The
 /// large one is packed by `build.rs`.
 const UNITS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/units.json.zlib"));
-const BLACKLIST: &str = include_str!("../../../blacklist.txt");
-const CURSED: &str = include_str!("../../../cursed_words.txt");
+const BLACKLIST: &str = include_str!("../../../words/blacklist.txt");
+const CURSED: &str = include_str!("../../../words/cursed_words.txt");
 
 /// A load in progress.
 pub struct Loader(Receiver<LoadResult>);

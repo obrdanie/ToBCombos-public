@@ -1471,7 +1471,7 @@ mod tests {
         assert!(has_text(&run(&ctx, &mut app, vec![]), refused));
         assert_eq!(app.settings().words_folder, None);
 
-        // The repo's root folder has copies of the files.
+        // The repo has copies of the files, in its `words` folder.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         app.folder_chosen(&root, &ctx);
         assert_eq!(app.state.view(), View::Loading);

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 const FILES: [&str; 3] = ["units.json", "blacklist.txt", "cursed_words.txt"];
+/// Where the word files are inside this repo, which is the app's own folder under `cargo run`.
+const INSIDE_REPO: &str = "words";
 /// Where the word files are inside the game's folder.
 const INSIDE_GAME: &str = r"TowersOfBabble_Data\StreamingAssets";
 /// Where the game is inside a Steam library.
@@ -40,14 +42,20 @@ impl Places {
 /// The folder with the word files, if it is `folder` itself or in the usual place below it. So
 /// choosing the game's own folder works too.
 pub fn in_or_below(folder: &Path) -> Option<PathBuf> {
-    ["", INSIDE_GAME, "StreamingAssets", INSIDE_LIBRARY]
-        .iter()
-        .map(|inside| match *inside {
-            "" => folder.to_owned(),
-            INSIDE_LIBRARY => folder.join(INSIDE_LIBRARY).join(INSIDE_GAME),
-            inside => folder.join(inside),
-        })
-        .find(|folder| FILES.iter().all(|file| folder.join(file).is_file()))
+    [
+        "",
+        INSIDE_REPO,
+        INSIDE_GAME,
+        "StreamingAssets",
+        INSIDE_LIBRARY,
+    ]
+    .iter()
+    .map(|inside| match *inside {
+        "" => folder.to_owned(),
+        INSIDE_LIBRARY => folder.join(INSIDE_LIBRARY).join(INSIDE_GAME),
+        inside => folder.join(inside),
+    })
+    .find(|folder| FILES.iter().all(|file| folder.join(file).is_file()))
 }
 
 fn in_steam() -> Option<PathBuf> {
@@ -104,6 +112,8 @@ mod tests {
             ..Places::default()
         };
         assert_eq!(places.find(), None);
+        fill(&home.join(INSIDE_REPO));
+        assert_eq!(places.find(), Some(home.join(INSIDE_REPO)));
         fill(&home);
         assert_eq!(places.find(), Some(home));
         // The game's own folder counts as chosen, although the files are further down.

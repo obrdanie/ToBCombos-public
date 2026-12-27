@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     }
 
     let start = Instant::now();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../words");
     let list = match WordList::load(&folder) {
         Ok(list) => list,
         Err(error) => {
