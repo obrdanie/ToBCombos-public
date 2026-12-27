@@ -8,7 +8,7 @@
 and ToBCombos reads your letters and lists the words, longest first.
 
 <p align="center">
-  <img src="docs/demo.gif" width="440" alt="Pressing Scan fills in the letters and lists the words. Pointing at a word picks out its letters in the hand. Clicking it shows its stats. Clicking Score sorts by score.">
+  <img src="docs/demo.gif" width="440" alt="Pressing Scan fills in the letters and lists the words. Pointing at a word picks out its letters in the hand. Clicking it shows its stats.">
 </p>
 
 ## Get started
@@ -33,13 +33,23 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
 - **Scan** does the same as F8. To use another key, click **Change key** and press the one you want.
 - **Your hand** can also be typed in, without the game running.
 - **Point at a word** to see which of your letters it uses.
-- **Click a word** to see its stats, such as damage, range and health.
-- **Sort** the list by length, Scrabble score or damage.
+- **Effect**, in the list, is what a word does, such as *splash*, or what a harvester gathers, such as
+  *ore*. **+1** means that it does one more thing.
+- **Click a word** to see everything it does and its stats. Click one of the effects there to list the
+  words in your hand that have it. Click it again to go back.
+- **Played it**, next to a word's stats, takes its letters out of your hand, so you see what you can
+  still make. **Undo** puts them back. This changes nothing in the game, and the next scan reads your
+  hand again.
+- **Sort** the list by length, A–Z, Scrabble score, damage, damage per second, range, health or harvest
+  rate. Damage per second leaves out crits and other abilities.
 - **Tower, Harvester and Mod** show or hide each kind of word.
-- **Filters** has the rest: shortest length, lowest score, letters the word must include, and the two
-  below. In a wide window it is always open, at the side.
+- **Filters** has the rest. Scroll down in it to see them all. In a wide window it is always open, at
+  the side.
+- **Effect** can be several at once. Words with any of them are listed.
+- **Harvests** can also be several at once. A harvester must gather all of them to be listed.
 - **Hide cursed** leaves cursed words out, and **Only cursed** shows nothing else.
-- **Level rules** help on levels that limit your words, such as "no repeated letter".
+- **Repeated letters, First letter and Last letter** help on levels that limit your words. Y counts as a
+  consonant. **Quest pattern** finds palindromes and other words that quests ask for.
 - **Always on top**, at the bottom right, keeps the list visible over the game.
 
 <p align="center">

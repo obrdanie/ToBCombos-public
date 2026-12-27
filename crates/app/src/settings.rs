@@ -97,7 +97,8 @@ fn write(file: &Path, settings: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::RepeatRule;
+    use crate::query::{LetterRule, Pattern, RepeatRule};
+    use tob_core::{Effect, Resource};
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("tob-{name}-{}", std::process::id()));
@@ -116,11 +117,18 @@ mod tests {
         let settings = Settings {
             scan_key: Some("Ctrl+F9".to_owned()),
             always_on_top: true,
-            sort: Sort::Damage,
+            sort: Sort::DamagePerSecond,
             filters: Filters {
                 min_len: 5,
                 must_include: "QU".to_owned(),
                 repeats: RepeatRule::NoRepeats,
+                starts_with: "re".to_owned(),
+                ends_with: "s".to_owned(),
+                first_letter: LetterRule::Vowel,
+                last_letter: LetterRule::Consonant,
+                pattern: Pattern::SameEnds,
+                effects: Effect::ALL.to_vec(),
+                resources: Resource::ALL.to_vec(),
                 ..Filters::default()
             },
             words_folder: Some("some folder".into()),
@@ -155,6 +163,19 @@ mod tests {
     fn a_file_from_an_older_version_keeps_its_choices() {
         let folder = folder("older");
         let file = folder.join("settings.json");
+        // Everything that version 1.0.0 saved before Phase 7.
+        let old = r#"{"scan_key": "F7", "always_on_top": false, "sort": "damage", "filters": {
+            "kinds": {"tower": true, "harvester": true, "mods": false}, "min_len": 6,
+            "hide_cursed": true, "must_include": "a", "repeats": "no_repeats",
+            "min_scrabble": 2}, "words_folder": null, "window": null}"#;
+        fs::write(&file, old).unwrap();
+        let store = Store::open(file.clone());
+        assert_eq!(store.saved().sort, Sort::Damage);
+        assert_eq!(store.saved().filters.repeats, RepeatRule::NoRepeats);
+        assert!(!store.saved().filters.kinds.mods);
+        assert!(store.saved().filters.effects.is_empty());
+        assert_eq!(store.saved().filters.pattern, Pattern::Any);
+
         fs::write(&file, r#"{"scan_key": "F7", "filters": {"min_len": 6}}"#).unwrap();
         let store = Store::open(file);
         assert_eq!(store.saved().scan_key.as_deref(), Some("F7"));
