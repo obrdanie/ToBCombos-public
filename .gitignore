@@ -1,4 +1,4 @@
-# Machine-specific: keeps build output out of OneDrive (see PROGRESS.md).
+# Machine-specific: keeps build output out of OneDrive.
 /.cargo/config.toml
 /target/
 # Made by the app when it is run from here.
@@ -19,3 +19,6 @@
 # The app's own icon and pictures of the app itself. None of them show the game.
 !/crates/app/icon/icon.png
 !/docs/*.png
+# Plans and notes stay on this PC. Only the README is shared.
+*.md
+!/README.md

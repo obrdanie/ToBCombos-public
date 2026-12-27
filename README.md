@@ -125,9 +125,4 @@ those tests print `SKIPPED` and check nothing.
 
 `cargo run -p tob-app --example build_icon` draws it again.
 
-### More
-
-[MASTER_PROMPT.md](MASTER_PROMPT.md) is the plan, and [PROGRESS.md](PROGRESS.md) records what was built,
-decided and measured.
-
 </details>
