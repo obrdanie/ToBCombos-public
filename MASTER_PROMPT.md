@@ -371,10 +371,10 @@ compare the app with your hand.
 
 **Done when**
 - [x] Nothing is captured until **Scan** or the hotkey is used, and capturing stops after one picture.
-- [ ] The hotkey scans while the game has the keyboard focus.
-- [ ] A scan shows its results within about 1.5 seconds.
+- [x] The hotkey scans while the game has the keyboard focus.
+- [x] A scan shows its results within about 1.5 seconds.
 - [x] Twenty different hands were compared with the game, and the results recorded.
-- [ ] It works after ToBCombos has been minimized and restored.
+- [x] It works after ToBCombos has been minimized and restored.
 - [x] The user is comfortable with the graphics card use.
 
 ---

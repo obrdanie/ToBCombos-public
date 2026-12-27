@@ -416,6 +416,9 @@ The user reported that these are fine. No figures were given.
 - The comparison of 20 real hands with the game.
 - Graphics card use during a scan.
 - F8 as the scan key: no conflict with the game.
+- Scanning with the hotkey while the game has the keyboard focus.
+- Results within about 1.5 seconds.
+- Scanning after ToBCombos has been minimized and restored.
 
 If a letter is ever wrong, use **Save screenshot** before the hand changes.
 
