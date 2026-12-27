@@ -3,6 +3,7 @@ name = "tob-capture"
 description = "Finds the Towers of Babble window and captures pictures of it (Windows only)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

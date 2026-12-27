@@ -142,3 +142,19 @@ those tests print `SKIPPED` and check nothing.
 `cargo run -p tob-app --example build_icon` draws it again.
 
 </details>
+
+---
+
+## License
+
+The code is licensed under either the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`).
+
+This does not cover material from *Towers of Babble*, which belongs to the game's developer:
+
+- the word files `units.json`, `blacklist.txt` and `cursed_words.txt` in [words](words), including the
+  copy built into the `.exe`
+- the letter shapes in [templates.png](crates/vision/templates.png), which come from pictures of the game
+
+Unless you say otherwise, any contribution you submit to this project is licensed under both licenses
+above, with no other terms.

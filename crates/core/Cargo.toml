@@ -3,6 +3,7 @@ name = "tob-core"
 description = "Word data and solver for Towers of Babble"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
