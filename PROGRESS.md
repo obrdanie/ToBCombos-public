@@ -7,7 +7,7 @@
 | 2b. First look at the game screen | Done, 2026-12-26 | `phase-2b-first-look` |
 | 3. Capture the game window | Done, 2026-12-26 | `phase-3-capture` |
 | 4. Read the letters | Done, 2026-12-26; labels not yet confirmed by the user | `phase-4-read-letters` |
-| 5. Scan with one press | Built, 2026-12-26; the user is testing it with the game | `phase-5-live-scanning` |
+| 5. Scan with one press | Done, 2026-12-26, as decided by the user; the 20-hand comparison and graphics card use are not recorded | `phase-5-live-scanning` |
 
 ## Phase 1: Word finder
 
@@ -388,9 +388,9 @@ recorded.
 - **Uncertain letters appear as a highlighted `?`,** which the search ignores, with a button for
   each of the two likeliest letters.
 - **Editing cancels a scan in progress.** A failed scan keeps the last letters, marked "(old)".
-- **The scan key is F8.** It can be changed in the app but is not saved until Phase 6. Keys used for
-  typing need Ctrl or Alt, because the chosen key stops working in other programs.
-- **`Capturer::set_continuous` is still in `tob-capture`,** with its tests, but the app never calls it.
+- **The scan key is F8 until changed.** **Change key** sets another, saved in
+  `%APPDATA%\ToBCombos\settings.json` (`settings.rs`). Keys used for typing need Ctrl or Alt, because the chosen key stops working in other programs.
+- **Repeated capture is gone from `tob-capture` too** (removed in the cleanup below).
 
 ### Measured
 
@@ -418,6 +418,46 @@ If a letter is wrong, use **Save screenshot** before the hand changes.
 
 - Windows does not let F12 be used as a scan key on its own.
 
+### Cleanup, 2026-12-26
+
+Leftovers of Auto mode were removed and the rest was checked for bugs.
+
+- **Removed:** `Capturer::set_continuous` with its retry, resize and interval handling, the
+  `requested` flag on pictures, `Reading::is_certain` and `Problem::NoPicture`. The notes under
+  Phases 3 and 4 that mention them describe the older version.
+- **Fixed:** a picture that arrived just as its capture ended was reported as a failure.
+- **Fixed:** **Save screenshot** stayed disabled if the capture thread could not start.
+- **Fixed:** pressing the scan key during a scan could take a second picture that was never read.
+- **Fixed:** picking a letter for a `?` did not cancel a scan in progress, so the scan could undo it.
+- **Faster search:** each word has a bit per letter it uses, kept in a separate small list. Most
+  words are ruled out by that alone.
+
+| Release build, 5 runs | Before | After |
+|---|---|---|
+| Search, `retains` | 2.2 to 2.6 ms | 0.12 to 0.21 ms |
+| Search, `a` to `q` | 2.7 to 4.9 ms | 0.41 to 0.86 ms |
+| Search, 35 letters | 2.5 to 4.1 ms | 3.0 to 5.2 ms |
+| Frame while typing, median | 3.7 to 4.6 ms | 1.3 to 2.3 ms |
+
+Loading and reading a picture take about as long as before. All tests passed, including the ones
+that open windows. With the real game, only the "minimized" answer was checked.
+
+### OpenGL instead of wgpu, 2026-12-26
+
+`eframe` now draws with `glow` (OpenGL) instead of its default, `wgpu`. The user agreed to this to
+make the app lighter. The features are listed in `crates/app/Cargo.toml`; `clipboard` is needed for
+pasting.
+
+| Release build, idle | wgpu | OpenGL |
+|---|---|---|
+| Private memory | 505 MB | 192 MB |
+| `.exe` size | 15.1 MB | 8.4 MB |
+
+Checked in the real window: it looks the same as the old build, Ctrl+V pastes, the list scrolls, the
+level rules list opens, and F8 scans a stand-in window while ToBCombos is minimized. Not checked: the
+real game, and other graphics cards.
+
 ### For Phase 6
 
-- Save `Hotkey::name()`. `Hotkey::start` always uses F8, so give it the saved name.
+- The scan key is already saved. Add the other settings to `Settings` in `settings.rs`, and load and
+  save it in one place, because `Hotkey` now writes the whole file.

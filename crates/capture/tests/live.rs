@@ -17,7 +17,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const LIMIT: Duration = Duration::from_secs(6);
-const INTERVAL: Duration = Duration::from_millis(500);
 
 struct Window(HWND);
 
@@ -79,24 +78,10 @@ fn wait_for_status(events: &Receiver<Event>, wanted: &Status) {
     });
 }
 
-fn wait_for_size(events: &Receiver<Event>, size: (u32, u32)) -> RgbaImage {
-    wait_for(
-        events,
-        &format!("picture of {size:?}"),
-        |event| match event {
-            Event::Picture { image, .. } if image.dimensions() == size => Some(image),
-            _ => None,
-        },
-    )
-}
-
 fn capture(capturer: &Capturer, events: &Receiver<Event>) -> RgbaImage {
     capturer.capture_once();
     wait_for(events, "requested picture", |event| match event {
-        Event::Picture {
-            image,
-            requested: true,
-        } => Some(image),
+        Event::Picture(image) => Some(image),
         Event::RequestFailed(status) => panic!("{status:?}"),
         _ => None,
     })
@@ -187,55 +172,45 @@ fn a_covered_window_is_still_captured() {
 
 #[test]
 #[ignore = "opens windows"]
-fn continuous_capture_recovers_by_itself() {
+fn captures_follow_the_window() {
+    let refused = |capturer: &Capturer, events: &Receiver<Event>, status: Status| {
+        capturer.capture_once();
+        wait_for(events, "refusal", |event| {
+            matches!(event, Event::RequestFailed(reason) if reason == status).then_some(())
+        });
+    };
     let (capturer, events) = watch();
     wait_for_status(&events, &Status::NotRunning);
-    capturer.capture_once();
-    wait_for(&events, "refusal", |event| {
-        matches!(event, Event::RequestFailed(Status::NotRunning)).then_some(())
-    });
+    refused(&capturer, &events, Status::NotRunning);
 
-    capturer.set_continuous(Some(INTERVAL));
     let window = Window::open(640, 480, false);
-    check(&wait_for_size(&events, (640, 480)));
-
-    // The window draws nothing after the resize, so this needs the restart in the worker.
-    window.resize(900, 500);
-    check(&wait_for_size(&events, (900, 500)));
+    wait_for_status(&events, &Status::Ready);
+    check(&capture(&capturer, &events));
 
     window.show(SW_MINIMIZE);
     wait_for_status(&events, &Status::Minimized);
-    capturer.capture_once();
-    wait_for(&events, "refusal", |event| {
-        matches!(event, Event::RequestFailed(Status::Minimized)).then_some(())
-    });
+    refused(&capturer, &events, Status::Minimized);
     window.show(SW_SHOWNOACTIVATE);
-    wait_for_size(&events, (900, 500));
+    wait_for_status(&events, &Status::Ready);
+    sleep(Duration::from_millis(500));
+    check(&capture(&capturer, &events));
 
     drop(window);
     wait_for_status(&events, &Status::NotRunning);
     let _again = Window::open(700, 420, false);
-    check(&wait_for_size(&events, (700, 420)));
-
-    capturer.set_continuous(None);
     wait_for_status(&events, &Status::Ready);
+    assert_eq!(capture(&capturer, &events).dimensions(), (700, 420));
 }
 
 #[test]
 #[ignore = "opens windows"]
-fn continuous_capture_keeps_to_its_interval() {
+fn asking_twice_at_once_takes_one_picture() {
     let _window = Window::open(640, 480, true);
     let (capturer, events) = watch();
-    capturer.set_continuous(Some(INTERVAL));
-    wait_for_size(&events, (640, 480));
-    sleep(Duration::from_secs(5));
-    let pictures = events
-        .try_iter()
-        .filter(|event| matches!(event, Event::Picture { .. }))
-        .count();
-    println!("{pictures} pictures in 5 seconds");
-    assert!((7..=12).contains(&pictures), "{pictures}");
-    // A single capture works in the middle and does not end the continuous one.
+    wait_for_status(&events, &Status::Ready);
+    capturer.capture_once();
     capture(&capturer, &events);
-    wait_for_size(&events, (640, 480));
+    sleep(Duration::from_secs(1));
+    let extra = events.try_iter().find(|e| matches!(e, Event::Picture(_)));
+    assert!(extra.is_none());
 }

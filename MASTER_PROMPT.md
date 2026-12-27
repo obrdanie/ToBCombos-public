@@ -278,9 +278,8 @@ measure accuracy; those need lossless PNGs from the app's own capture.
 **Build**
 - `crates/capture`, using Windows Graphics Capture through `windows-capture`.
 - Find the window by process name, `TowersOfBabble.exe`. Do not rely on the title alone.
-- Return plain RGBA images. Support both a single capture on request and continuous capture
-  about twice a second, not at full frame rate. Since 2026-12-26 the
-  app only uses the first.
+- Return plain RGBA images, one for each request. (Continuous capture was built too, and removed
+  on 2026-12-26.)
 - States: not running, minimized, capturing and failed. Recover by itself when the game
   starts, closes, resizes or is restored.
 - Correct handling of display scaling, row padding in frames, and window borders.

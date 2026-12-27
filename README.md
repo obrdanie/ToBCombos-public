@@ -3,7 +3,7 @@
 A Windows desktop app, written in Rust, that lists every word you can spell with your
 *Towers of Babble* hand, longest first.
 
-Press **Scan**, or F8 while playing. The app takes one screenshot of the game, reads your letters and
+Press **Scan**, or F8 while playing (**Change key** picks another key). The app takes one screenshot of the game, reads your letters and
 lists the words. It captures nothing in between. You can also type letters in yourself. Scanning is
 new and still being tested with the real game.
 It only looks at the screen. It never clicks, types or changes anything in the game.

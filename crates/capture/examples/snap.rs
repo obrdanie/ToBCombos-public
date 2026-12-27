@@ -15,7 +15,7 @@ fn main() -> Result<(), String> {
     capturer.capture_once();
     loop {
         match events.recv_timeout(Duration::from_secs(10)) {
-            Ok(Event::Picture { image, .. }) => {
+            Ok(Event::Picture(image)) => {
                 println!("{path}: {}x{}", image.width(), image.height());
                 return image.save(&path).map_err(|error| error.to_string());
             }

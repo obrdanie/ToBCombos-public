@@ -8,6 +8,7 @@ mod live;
 mod loader;
 mod query;
 mod scan;
+mod settings;
 mod state;
 mod ui;
 
@@ -26,7 +27,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ToBCombos",
         options,
-        Box::new(|cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, folder)))),
+        Box::new(|cc| {
+            Ok(Box::new(ui::App::new(
+                &cc.egui_ctx,
+                folder,
+                settings::Settings::file(),
+            )))
+        }),
     )
 }
 

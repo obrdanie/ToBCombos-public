@@ -90,23 +90,6 @@ impl Reading {
         };
         typed.iter().flatten()
     }
-
-    /// Whether a rack was found and every slot and letter in it is certain.
-    pub fn is_certain(&self) -> bool {
-        match self {
-            Self::NoRack => false,
-            Self::Rack { slots, typed } => {
-                slots
-                    .iter()
-                    .all(|slot| slot.content != SlotContent::Unknown)
-                    && typed.iter().all(Option::is_some)
-                    && self
-                        .rack_tiles()
-                        .chain(self.typed_tiles())
-                        .all(|tile| tile.letter.is_some())
-            }
-        }
-    }
 }
 
 /// Reads a picture of the inside of the game window.
@@ -167,14 +150,17 @@ fn classify_blank(image: &RgbaImage, rect: Rect, layout: &Layout) -> SlotContent
 /// are. The longest length whose first and last tiles are there is the right one.
 fn find_typed(image: &RgbaImage, layout: &Layout) -> Vec<(Rect, Option<Face>)> {
     for count in (1..=LONGEST_WORD).rev() {
-        let tiles: Vec<_> = layout
-            .typed(count)
+        let places = layout.typed(count);
+        // Usually nothing is typed, so look at the ends before the rest.
+        if find_face(image, places[0]).is_none() || find_face(image, places[count - 1]).is_none() {
+            continue;
+        }
+        let tiles: Vec<_> = places
             .into_iter()
             .map(|rect| (rect, find_face(image, rect)))
             .collect();
         let found = tiles.iter().filter(|(_, face)| face.is_some()).count();
-        let ends = tiles[0].1.is_some() && tiles[count - 1].1.is_some();
-        if ends && found * 2 > count {
+        if found * 2 > count {
             return tiles;
         }
     }

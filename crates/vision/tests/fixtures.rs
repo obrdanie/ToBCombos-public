@@ -271,7 +271,6 @@ fn an_empty_rack_is_not_a_missing_rack() {
         slots(&reading),
         format!("{}{}", "_".repeat(12), ".".repeat(22))
     );
-    assert!(reading.is_certain());
 }
 
 #[test]
@@ -338,7 +337,6 @@ fn an_unknown_symbol_is_uncertain() {
         let reading = read(&image).unwrap();
         let first = slots(&reading).chars().next().unwrap();
         assert!("?#".contains(first), "symbol {index} was read as {first}");
-        assert!(!reading.is_certain());
     }
 }
 

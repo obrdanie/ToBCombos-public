@@ -35,10 +35,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, folder: PathBuf) -> Self {
+    /// The scan key is kept in the `settings` file, if one is given.
+    pub fn new(ctx: &egui::Context, folder: PathBuf, settings: Option<PathBuf>) -> Self {
         let repaint = ctx.clone();
         let game = Game::start(move || repaint.request_repaint());
-        let hotkey = Hotkey::start(game.scan_trigger());
+        let hotkey = Hotkey::start(settings, game.scan_trigger());
         let mut app = Self {
             state: State::new(),
             folder,
@@ -160,6 +161,7 @@ impl App {
         });
         if let Some((index, letter)) = picked {
             self.state.settle(index, letter);
+            self.game.letters_edited();
         }
     }
 
@@ -169,19 +171,18 @@ impl App {
             if ui.add_enabled(!scan.scanning, button).clicked() {
                 self.game.scan();
             }
-            ui.label("Scan key");
             if self.hotkey.is_choosing() {
-                ui.label("Press a key…");
+                ui.label("Press the new scan key…");
                 if ui.button("Cancel").clicked() {
                     self.hotkey.cancel();
                 }
-            } else if ui
-                .button(self.hotkey.name())
-                .on_hover_text("Works while the game is in front. Click to change it.")
-                .clicked()
-            {
-                self.hotkey.choose();
-                ui.memory_mut(|memory| memory.stop_text_input());
+            } else {
+                ui.label(format!("Scan key: {}", self.hotkey.name()))
+                    .on_hover_text("Works while the game is in front.");
+                if ui.button("Change key").clicked() {
+                    self.hotkey.choose();
+                    ui.memory_mut(|memory| memory.stop_text_input());
+                }
             }
         });
         if let Some(error) = self.hotkey.error() {
@@ -803,7 +804,7 @@ mod tests {
     #[test]
     fn a_failed_load_shows_the_reason_and_can_be_retried() {
         let ctx = egui::Context::default();
-        let mut app = App::new(&ctx, PathBuf::from("no-such-folder"));
+        let mut app = App::new(&ctx, PathBuf::from("no-such-folder"), None);
         assert!(has_text(&run(&ctx, &mut app, vec![]), "Loading words…"));
 
         app.loader = None;
@@ -871,7 +872,11 @@ mod tests {
         click(&ctx, &mut app, "Scan");
         app.game.finish_scan(Ok(hand("C?T")));
         assert!(has_text(&run(&ctx, &mut app, vec![]), "Which is it?"));
+        // Settling a letter is an edit, so it cancels a scan that is under way.
+        click(&ctx, &mut app, "Scan");
         click(&ctx, &mut app, "O");
+        app.game.finish_scan(Ok(hand("DOG")));
+        run(&ctx, &mut app, vec![]);
         assert_eq!(app.state.query.hand, "COT");
     }
 
@@ -880,7 +885,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app("");
         run(&ctx, &mut app, vec![]);
-        click(&ctx, &mut app, "F8");
+        click(&ctx, &mut app, "Change key");
         let key = egui::Event::Key {
             key: egui::Key::F9,
             physical_key: None,
@@ -891,6 +896,7 @@ mod tests {
         run(&ctx, &mut app, vec![key]);
         let text = "Press Scan or Ctrl+F9 to read your hand.";
         assert!(has_text(&run(&ctx, &mut app, vec![]), text));
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "Scan key: Ctrl+F9"));
         assert_eq!(app.state.query.hand, "");
     }
 

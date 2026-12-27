@@ -1,8 +1,12 @@
 //! The key that starts a scan while another program, such as the game, has the keyboard.
 
+use std::path::PathBuf;
+
 use eframe::egui;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{Error, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+
+use crate::settings::Settings;
 
 const DEFAULT: &str = "F8";
 
@@ -16,6 +20,8 @@ pub struct Hotkey {
     /// Waiting for the user to press a new key.
     choosing: bool,
     error: Option<String>,
+    /// Where the chosen key is kept, if anywhere.
+    file: Option<PathBuf>,
 }
 
 impl Default for Hotkey {
@@ -27,26 +33,54 @@ impl Default for Hotkey {
             active: None,
             choosing: false,
             error: None,
+            file: None,
         }
     }
 }
 
 impl Hotkey {
+    /// Uses the key saved in `file`, if there is one.
+    ///
     /// Must be called on the thread that runs the window. `on_press` runs there too, even while
     /// the window is minimized.
-    pub fn start(on_press: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn start(file: Option<PathBuf>, on_press: impl Fn() + Send + Sync + 'static) -> Self {
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed {
                 on_press();
             }
         }));
-        let mut hotkey = Self::default();
+        let mut hotkey = Self::saved(file);
         match GlobalHotKeyManager::new() {
             Ok(manager) => hotkey.manager = Some(manager),
             Err(error) => hotkey.error = Some(format!("The scan key does not work: {error}")),
         }
         hotkey.turn_on();
         hotkey
+    }
+
+    /// The key saved in `file`, or the usual one, and not connected to Windows.
+    fn saved(file: Option<PathBuf>) -> Self {
+        let mut hotkey = Self::default();
+        let name = file.as_deref().and_then(|f| Settings::load(f).scan_key);
+        if let Some(name) = name.filter(|name| name.parse::<HotKey>().is_ok()) {
+            hotkey.name = name;
+        }
+        hotkey.file = file;
+        hotkey
+    }
+
+    /// Keeps the key for next time.
+    fn save(&mut self) {
+        let Some(file) = &self.file else { return };
+        let settings = Settings {
+            scan_key: Some(self.name.clone()),
+        };
+        if let Err(error) = settings.save(file) {
+            self.error = Some(format!(
+                "{} works, but could not be saved for next time: {error}",
+                self.name
+            ));
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -83,6 +117,10 @@ impl Hotkey {
             Ok(name) => {
                 self.name = name;
                 self.cancel();
+                // A key that does not work is not worth keeping.
+                if self.error.is_none() {
+                    self.save();
+                }
             }
             Err(reason) => self.error = Some(reason),
         }
@@ -170,6 +208,25 @@ mod tests {
                 assert!(key_name(key, Modifiers::NONE).is_ok(), "{key:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_chosen_key_is_kept_for_next_time() {
+        let folder = std::env::temp_dir().join(format!("tob-key-test-{}", std::process::id()));
+        let file = folder.join("new").join("settings.json");
+        let mut hotkey = Hotkey::saved(Some(file.clone()));
+        assert_eq!(hotkey.name(), DEFAULT);
+        hotkey.choose();
+        hotkey.pressed(Key::F9, Modifiers::CTRL);
+        assert_eq!(hotkey.error(), None);
+        assert_eq!(Hotkey::saved(Some(file.clone())).name(), "Ctrl+F9");
+
+        for damaged in ["", "{", "[1]", r#"{"scan_key": "no such key"}"#] {
+            std::fs::write(&file, damaged).unwrap();
+            let name = Hotkey::saved(Some(file.clone())).name;
+            assert_eq!(name, DEFAULT, "{damaged}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

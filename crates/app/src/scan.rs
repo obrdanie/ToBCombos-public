@@ -27,7 +27,6 @@ pub type Hand = Vec<Letter>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     NoRack,
-    NoPicture,
     NotRunning,
     Minimized,
     Failed(String),
@@ -39,7 +38,8 @@ impl From<Status> for Problem {
             Status::NotRunning => Self::NotRunning,
             Status::Minimized => Self::Minimized,
             Status::Failed(reason) => Self::Failed(reason),
-            Status::Ready | Status::Capturing => Self::NoPicture,
+            // Never the reason for a failed request.
+            Status::Ready | Status::Capturing => Self::Failed("no picture arrived".to_owned()),
         }
     }
 }
@@ -48,7 +48,6 @@ impl Problem {
     pub fn text(&self) -> String {
         match self {
             Self::NoRack => "No rack on screen".to_owned(),
-            Self::NoPicture => "No picture of the game arrived".to_owned(),
             Self::NotRunning => "The game is not running".to_owned(),
             Self::Minimized => "The game is minimized".to_owned(),
             Self::Failed(reason) => format!("Could not read the game: {reason}"),
