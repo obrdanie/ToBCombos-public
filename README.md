@@ -40,10 +40,16 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
 - **Played it**, next to a word's stats, takes its letters out of your hand, so you see what you can
   still make. **Undo** puts them back. This changes nothing in the game, and the next scan reads your
   hand again.
+- **Combos** lists sets of words that together use up your letters. Those that leave the fewest letters
+  come first, then those with the **Fewest words** or the **Longest words**, as you choose. A long hand
+  is searched for up to 5 seconds, and the list says if there may be better ones.
+- **+2** after a word in a combo means that two more words have the same letters. Click the word to see
+  them and its stats. **Combos**, next to the stats, lists only combos with that word.
+- **One more letter** shows how many words each extra letter would add, and the longest of them.
 - **Sort** the list by length, A–Z, Scrabble score, damage, damage per second, range, health or harvest
   rate. Damage per second leaves out crits and other abilities.
 - **Tower, Harvester and Mod** show or hide each kind of word.
-- **Filters** has the rest. Scroll down in it to see them all. In a wide window it is always open, at
+- **Filters** has the rest. Filters also apply to combos and to one more letter. Scroll down in it to see them all. In a wide window it is always open, at
   the side.
 - **Effect** can be several at once. Words with any of them are listed.
 - **Harvests** can also be several at once. A harvester must gather all of them to be listed.

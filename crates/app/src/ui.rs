@@ -6,13 +6,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, DragValue, Frame, Layout, Margin, Painter, Panel,
-    PopupCloseBehavior, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
-    TextEdit, TextFormat, Ui, ViewportCommand, WidgetInfo, WindowLevel,
+    self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, Frame, Layout, Margin, Painter,
+    Panel, PopupCloseBehavior, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, TextFormat, Ui, Vec2, ViewportCommand, WidgetInfo, WindowLevel,
     collapsing_header::CollapsingState, containers::menu::MenuButton, pos2, text::LayoutJob, vec2,
 };
-use tob_core::{Effect, Kind, MAX_WORD_LEN, MIN_WORD_LEN, Resource, Word};
+use tob_core::{
+    Combo, ComboOrder, Effect, Kind, MAX_COMBO_LETTERS, MAX_WORD_LEN, MIN_WORD_LEN, Resource, Word,
+};
 
+use crate::combos::{self, Progress};
 use crate::details::{Trait, details, effect_name, effects, kind_name, summary};
 use crate::files::{Files, open_folder};
 use crate::game::{Game, ScanState};
@@ -21,14 +24,14 @@ use crate::loader::{LoadFailure, Loader};
 use crate::log;
 use crate::query::{Filters, LetterRule, Pattern, RepeatRule, Row, Sort};
 use crate::settings::{Settings, Store, Window};
-use crate::state::{State, View};
+use crate::state::{State, Tab, View};
 use crate::theme::{
     self, AMBER, BODY, CONTROL, CORAL, CREAM, EDGE, GOOD, HERO, INK, LINE, MUTED, RAISED, SMALL,
     SURFACE, TEXT, TITLE, WORD, bold, entrance, regular,
 };
 use crate::widgets::{
     Art, HandLook, MARKER_SIZE, chevron, chip, filters_button, hand_field, paint_marker,
-    primary_button, quiet_button, scan_button, tile_art, word_tiles,
+    paint_tile, primary_button, quiet_button, scan_button, tab, tile_art, word_tiles,
 };
 use crate::words::{Places, in_or_below};
 
@@ -39,6 +42,7 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 const WIDE: f32 = 760.0;
 /// Room for the choice of order.
 const SORT_WIDTH: f32 = 190.0;
+const COMBO_ORDER_WIDTH: f32 = 140.0;
 const ROW_HEIGHT: f32 = 28.0;
 const HEADING_HEIGHT: f32 = 36.0;
 /// Height of the first word, which is drawn larger.
@@ -70,6 +74,9 @@ pub struct App {
     scroll_to_top: bool,
     /// Whether to scroll to the selected word, which its details may have covered.
     show_selected: bool,
+    /// The combo to scroll to, for the same reason, and for how many more frames. The details only
+    /// have their full height in the second one.
+    show_combo: Option<(usize, u8)>,
     filters_open: bool,
     /// The word the pointer or the keyboard focus is on.
     hovered: Option<usize>,
@@ -99,6 +106,7 @@ impl App {
         }
         let mut state = State::new();
         state.query.sort = saved.sort;
+        state.combo_order = saved.combo_order;
         state.query.filters = saved.filters.clone();
         let mut app = Self {
             state,
@@ -119,6 +127,7 @@ impl App {
             focus_letters: true,
             scroll_to_top: false,
             show_selected: false,
+            show_combo: None,
             filters_open: false,
             hovered: None,
             hand_since: LONG_AGO,
@@ -166,6 +175,7 @@ impl App {
             scan_key: Some(self.hotkey.kept().to_owned()),
             always_on_top: self.always_on_top,
             sort: self.state.query.sort,
+            combo_order: self.state.combo_order,
             filters: self.state.query.filters.clone(),
             words_folder: self.places.chosen.clone(),
             window: self.window,
@@ -229,6 +239,7 @@ impl App {
             .show(ui, |ui| self.hand_panel(ui, &scan, wide));
         // Search before drawing the rest, so the list never lags behind the letters.
         self.scroll_to_top |= self.state.refresh();
+        self.prepare(ui);
 
         Panel::bottom("status")
             .frame(panel_frame(SURFACE, 4))
@@ -256,6 +267,7 @@ impl App {
                 // The number of words was drawn before the filters were.
                 ui.ctx().request_repaint();
             }
+            self.prepare(ui);
         }
         if !wide && self.state.selected_word().is_some() {
             // Leaves some of the list in view.
@@ -273,6 +285,12 @@ impl App {
         egui::CentralPanel::default()
             .frame(frame)
             .show(ui, |ui| self.main_area(ui));
+    }
+
+    /// Finds what the current tab shows, apart from the words.
+    fn prepare(&mut self, ui: &Ui) {
+        let ctx = ui.ctx().clone();
+        self.scroll_to_top |= self.state.prepare(move || ctx.request_repaint());
     }
 
     /// The letters and how to get them. This is what the rest of the window depends on.
@@ -487,25 +505,17 @@ impl App {
     /// The number of words, and how the list is sorted and narrowed. Without `filters_height`, the
     /// filters are somewhere else.
     fn controls(&mut self, ui: &mut Ui, scan: &ScanState, filters_height: Option<f32>) {
-        let sort = self.state.query.sort;
-        let mut stacked = false;
-        ui.horizontal(|ui| {
-            self.count(ui, is_old(scan));
-            stacked = ui.available_width() < SORT_WIDTH;
-            if !stacked {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    sort_choice(ui, &mut self.state.query.sort);
+        self.tabs(ui);
+        let old = is_old(scan);
+        match self.state.tab {
+            Tab::Words => self.word_controls(ui, old),
+            Tab::Combos => self.combo_controls(ui, old),
+            Tab::Letters => {
+                ui.horizontal(|ui| {
+                    ui.weak("How many words one more letter would add");
+                    old_mark(ui, old);
                 });
             }
-        });
-        if stacked {
-            sort_choice(ui, &mut self.state.query.sort);
-        }
-        if self.state.query.sort != sort {
-            self.list_since = ui.input(|input| input.time);
-        }
-        if self.state.query.sort == Sort::DamagePerSecond {
-            damage_note(ui);
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -537,6 +547,112 @@ impl App {
         }
     }
 
+    fn tabs(&mut self, ui: &mut Ui) {
+        let before = self.state.tab;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 22.0;
+            for (choice, name) in TABS {
+                if tab(ui, name, before == choice).clicked() {
+                    self.state.tab = choice;
+                }
+            }
+        });
+        if self.state.tab != before {
+            self.tab_changed(ui);
+        }
+    }
+
+    fn tab_changed(&mut self, ui: &Ui) {
+        self.scroll_to_top = true;
+        self.hovered = None;
+        self.list_since = ui.input(|input| input.time);
+        ui.ctx().request_repaint();
+    }
+
+    fn word_controls(&mut self, ui: &mut Ui, old: bool) {
+        let sort = self.state.query.sort;
+        let mut stacked = false;
+        ui.horizontal(|ui| {
+            self.count(ui, old);
+            stacked = ui.available_width() < SORT_WIDTH;
+            if !stacked {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    sort_choice(ui, &mut self.state.query.sort);
+                });
+            }
+        });
+        if stacked {
+            sort_choice(ui, &mut self.state.query.sort);
+        }
+        if self.state.query.sort != sort {
+            self.list_since = ui.input(|input| input.time);
+        }
+        if self.state.query.sort == Sort::DamagePerSecond {
+            damage_note(ui);
+        }
+    }
+
+    /// How good the best combo is, whether there may be better ones, and what is asked for.
+    fn combo_controls(&mut self, ui: &mut Ui, old: bool) {
+        let (combos, progress) = self.state.combos();
+        let letters = self.state.letter_count();
+        let best = combos.first().map(|combo| match combo.left.total() {
+            0 => format!("All {letters} letters used"),
+            left => format!("{left} of {letters} letters left"),
+        });
+        let searching = progress == Progress::Searching;
+        // Nothing is searched for while there are no words to use.
+        let active = self.state.view() == View::Results && !self.state.too_long_for_combos();
+        let best = best.unwrap_or_else(|| "Combos".to_owned());
+        let mut stacked = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(best).font(bold(TITLE)));
+            old_mark(ui, old);
+            stacked = ui.available_width() < COMBO_ORDER_WIDTH;
+            if !stacked {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    combo_order_choice(ui, &mut self.state.combo_order);
+                });
+            }
+        });
+        if stacked {
+            combo_order_choice(ui, &mut self.state.combo_order);
+        }
+        if active {
+            let note = match progress {
+                Progress::Searching if self.state.combos_just_began() => String::new(),
+                Progress::Searching => "Looking for better ones…".to_owned(),
+                Progress::Certain if combos.len() == combos::LIMIT => {
+                    format!("These are the best {}.", combos.len())
+                }
+                Progress::Certain => "These are all of them.".to_owned(),
+                Progress::Stopped => format!(
+                    "Stopped after {} seconds. There may be better ones.",
+                    combos::TIME_LIMIT.as_secs()
+                ),
+            };
+            // Keeps its place while it is empty, so that the list does not jump.
+            ui.label(RichText::new(note).size(SMALL).color(MUTED));
+            if searching {
+                // The note changes even if nothing new is found.
+                ui.ctx().request_repaint_after(Duration::from_millis(160));
+            }
+        }
+        let with = self.state.combos_with();
+        if let Some(word) = with.and_then(|index| self.state.words().get(index)) {
+            let text = format!("Only with {}", word.unit.word.to_uppercase());
+            let mut all = false;
+            ui.horizontal(|ui| {
+                ui.colored_label(AMBER, text);
+                all = quiet_button(ui, "Show all").clicked();
+            });
+            if all {
+                self.state.set_combos_with(None);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
     fn count(&self, ui: &mut Ui, old: bool) {
         let results = self.state.results();
         let mut job = LayoutJob::default();
@@ -554,10 +670,7 @@ impl App {
         };
         job.append(&rest, 0.0, small);
         ui.label(job);
-        if old {
-            ui.colored_label(CORAL, "(old)")
-                .on_hover_text("The last scan failed, so these are for the letters before it.");
-        }
+        old_mark(ui, old);
     }
 
     /// The filters that are not always in view.
@@ -724,7 +837,8 @@ impl App {
             return;
         };
         ui.set_opacity(entrance(ui.ctx(), self.selected_since, 0.0));
-        let (mut close, mut play) = (false, false);
+        let (mut close, mut play, mut combine) = (false, false, false);
+        let mut other = None;
         let mut clicked = None;
         ui.horizontal(|ui| {
             let tiles = ui.available_width() - 68.0;
@@ -744,6 +858,14 @@ impl App {
                 let hint = "Takes these letters out of the hand here. Nothing happens in the game.";
                 let button = ui.button("Played it").on_hover_text(hint);
                 play = button.clicked();
+                let is_shown = self.state.tab == Tab::Combos
+                    && self.state.combos_with() == self.state.selected();
+                if !is_shown {
+                    let button = ui
+                        .button("Combos")
+                        .on_hover_text("Find combos with this word.");
+                    combine = button.clicked();
+                }
             });
         });
         let filters = &self.state.query.filters;
@@ -769,6 +891,18 @@ impl App {
                 }
             }
         });
+        if self.state.tab == Tab::Combos && !self.state.same_letters().is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.weak("Same letters:");
+                for &index in self.state.same_letters() {
+                    let word = &self.state.words()[index].unit.word;
+                    if quiet_button(ui, word).clicked() {
+                        other = Some(index);
+                    }
+                }
+            });
+        }
         stats(ui, &details(&word.unit));
         if word.unit.damage.is_some() {
             damage_note(ui);
@@ -783,6 +917,15 @@ impl App {
                 Trait::Effect(effect) if on => filters.effects.push(effect),
                 _ => {}
             }
+            ui.ctx().request_repaint();
+        }
+        if combine {
+            self.state.set_combos_with(self.state.selected());
+            self.state.tab = Tab::Combos;
+            self.tab_changed(ui);
+        }
+        if let Some(index) = other {
+            self.state.toggle_selected(index);
             ui.ctx().request_repaint();
         }
         if play {
@@ -860,11 +1003,28 @@ impl App {
     fn main_area(&mut self, ui: &mut Ui) {
         let mut retry = false;
         let mut reset_filters = false;
-        if self.state.view() != View::Results {
+        if self.state.view() != View::Results || self.state.tab == Tab::Letters {
             self.hovered = None;
         }
+        // One more letter can help where there are no words yet.
+        if self.state.tab == Tab::Letters && !self.state.gains().is_empty() {
+            return self.gains_list(ui);
+        }
         match self.state.view() {
-            View::Results => return self.results_list(ui),
+            View::Results => match self.state.tab {
+                Tab::Words => return self.results_list(ui),
+                Tab::Combos if self.state.too_long_for_combos() => {
+                    let title = "Too many letters for combos";
+                    message(ui, Art::Nothing, title, |ui| {
+                        ui.weak(format!("They work with up to {MAX_COMBO_LETTERS}."));
+                    });
+                }
+                Tab::Combos => return self.combos_list(ui),
+                Tab::Letters => {
+                    let title = "No single letter adds a word";
+                    message(ui, Art::Nothing, title, |_| {});
+                }
+            },
             View::Loading => message(ui, Art::Working, "Loading words…", |_| {}),
             View::Failed(failure) => {
                 let LoadFailure::Unusable(text) = failure;
@@ -908,6 +1068,118 @@ impl App {
         }
     }
 
+    fn combos_list(&mut self, ui: &mut Ui) {
+        let (combos, progress) = self.state.combos();
+        if combos.is_empty() {
+            if progress == Progress::Searching && !self.state.combos_just_began() {
+                message(ui, Art::Working, "Looking for combos…", |_| {});
+            } else if progress == Progress::Stopped {
+                message(ui, Art::Nothing, "No combos found in time", |ui| {
+                    ui.weak("Filters that leave fewer words can help.");
+                });
+            }
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut area = ScrollArea::vertical().id_salt("combos").auto_shrink(false);
+        if std::mem::take(&mut self.scroll_to_top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        self.show_selected = false;
+        let show_combo = self.show_combo.map(|(index, _)| index);
+        self.show_combo = self
+            .show_combo
+            .and_then(|(index, frames)| Some((index, frames.checked_sub(1)?)));
+        if self.show_combo.is_some() {
+            ui.ctx().request_repaint();
+        }
+        let (mut clicked, mut hovered) = (None, None);
+        area.show(ui, |ui| {
+            let mut index = 0;
+            for group in combos.chunk_by(|a, b| a.left.total() == b.left.total()) {
+                let text = match group[0].left.total() {
+                    0 => "No letters left".to_owned(),
+                    1 => "1 letter left".to_owned(),
+                    left => format!("{left} letters left"),
+                };
+                let size = vec2(ui.available_width(), HEADING_HEIGHT);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let plural = if group.len() == 1 { "" } else { "s" };
+                let amount = format!("{} combo{plural}", group.len());
+                heading_row(ui, ui.painter(), rect, &text, &amount);
+                for combo in group {
+                    let row = ComboRow {
+                        combo,
+                        index,
+                        words: self.state.words(),
+                        selected: self.state.selected(),
+                        scroll_here: show_combo == Some(index),
+                    };
+                    row.show(ui, &mut clicked, &mut hovered);
+                    index += 1;
+                }
+            }
+            ui.add_space(8.0);
+        });
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            // The hand comes before the list, so it changes in the next frame.
+            ui.ctx().request_repaint();
+        }
+        if let Some((combo, word)) = clicked {
+            self.state.toggle_selected(word);
+            self.selected_since = ui.input(|input| input.time);
+            self.show_combo = Some((combo, 1));
+            // The details come before the list.
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Which letters would add words, and the longest one that each would add.
+    fn gains_list(&mut self, ui: &mut Ui) {
+        const HEIGHT: f32 = 40.0;
+        const COUNT: f32 = 44.0;
+        const WORD_AT: f32 = 136.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let size = vec2(ui.available_width(), 22.0);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let left = rect.left() + EDGE;
+        for (x, text) in [(COUNT, "New words"), (WORD_AT, "Longest new word")] {
+            let place = pos2(left + x, rect.center().y);
+            let font = regular(SMALL);
+            ui.painter()
+                .text(place, Align2::LEFT_CENTER, text, font, MUTED);
+        }
+        let line = Stroke::new(1.0, LINE);
+        ui.painter().hline(rect.x_range(), rect.bottom(), line);
+
+        let mut area = ScrollArea::vertical().id_salt("gains").auto_shrink(false);
+        if std::mem::take(&mut self.scroll_to_top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| {
+            ui.add_space(4.0);
+            for gain in self.state.gains() {
+                let size = vec2(ui.available_width(), HEIGHT);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+                let unit = &self.state.words()[gain.longest].unit;
+                let count = format!("+{}", gain.words);
+                response.widget_info(|| {
+                    let text = format!("{}: {count} words, {}", gain.letter, unit.word);
+                    WidgetInfo::labeled(Role::Label, true, text)
+                });
+                let painter = ui.painter();
+                let at = |x: f32| pos2(rect.left() + EDGE + x, rect.center().y);
+                paint_tile(painter, at(15.0), 30.0, gain.letter, CREAM);
+                let align = Align2::LEFT_CENTER;
+                painter.text(at(COUNT), align, count, bold(WORD), TEXT);
+                let word = painter.text(at(WORD_AT), align, &unit.word, regular(WORD), TEXT);
+                let marker = pos2(word.right() + 8.0 + MARKER_SIZE / 2.0, rect.center().y);
+                paint_marker(painter, marker, unit.kind);
+            }
+        });
+    }
+
     fn results_list(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let sort = self.state.query.sort;
@@ -948,7 +1220,7 @@ impl App {
                 match *row {
                     Row::Header { len, count } => {
                         let place = rect(index).translate(slide);
-                        heading_row(ui, &painter, place, len, count);
+                        length_row(ui, &painter, place, len, count);
                     }
                     Row::Word(word_index) => {
                         let place = rect(index);
@@ -992,7 +1264,7 @@ impl App {
                 // Keeps clicks away from the words behind it.
                 ui.interact(place, ui.scope_id().with("pinned"), Sense::click());
                 ui.painter().rect_filled(place, 0.0, INK);
-                heading_row(ui, ui.painter(), place, len, count);
+                length_row(ui, ui.painter(), place, len, count);
             }
         });
         if self.hovered != hovered {
@@ -1051,6 +1323,17 @@ fn scan_problem(scan: &ScanState) -> Option<String> {
     };
     scan.problem.as_ref().map(|problem| problem.text() + kept)
 }
+
+const TABS: [(Tab, &str); 3] = [
+    (Tab::Words, "Words"),
+    (Tab::Combos, "Combos"),
+    (Tab::Letters, "One more letter"),
+];
+
+const COMBO_ORDERS: [(ComboOrder, &str); 2] = [
+    (ComboOrder::FewestWords, "Fewest words"),
+    (ComboOrder::LongestWords, "Longest words"),
+];
 
 const REPEATS: [(RepeatRule, &str); 3] = [
     (RepeatRule::Any, "Any"),
@@ -1148,6 +1431,18 @@ fn panel_frame(fill: Color32, vertical: i8) -> Frame {
     Frame::new()
         .fill(fill)
         .inner_margin(Margin::symmetric(EDGE as i8, vertical))
+}
+
+/// Says that the letters are not the current ones.
+fn old_mark(ui: &mut Ui, old: bool) {
+    if old {
+        ui.colored_label(CORAL, "(old)")
+            .on_hover_text("The last scan failed, so these are for the letters before it.");
+    }
+}
+
+fn combo_order_choice(ui: &mut Ui, order: &mut ComboOrder) {
+    choice(ui, "combo order", COMBO_ORDER_WIDTH, order, &COMBO_ORDERS);
 }
 
 fn sort_choice(ui: &mut Ui, sort: &mut Sort) {
@@ -1368,11 +1663,14 @@ fn column_titles(ui: &mut Ui, sort: Sort) {
     ui.painter().hline(rect.x_range(), rect.bottom(), line);
 }
 
-fn heading_row(ui: &Ui, painter: &Painter, rect: Rect, len: usize, count: usize) {
-    let text = format!("{len} letters");
+fn length_row(ui: &Ui, painter: &Painter, rect: Rect, len: usize, count: usize) {
     let plural = if count == 1 { "" } else { "s" };
     let amount = format!("{count} word{plural}");
-    ui.interact(rect, ui.scope_id().with(("heading", len)), Sense::hover())
+    heading_row(ui, painter, rect, &format!("{len} letters"), &amount);
+}
+
+fn heading_row(ui: &Ui, painter: &Painter, rect: Rect, text: &str, amount: &str) {
+    ui.interact(rect, ui.scope_id().with(("heading", text)), Sense::hover())
         .widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{text}, {amount}")));
     let y = rect.center().y + 3.0;
     let left = pos2(rect.left() + EDGE, y);
@@ -1381,6 +1679,113 @@ fn heading_row(ui: &Ui, painter: &Painter, rect: Rect, len: usize, count: usize)
     let drawn = painter.text(next, Align2::LEFT_CENTER, amount, regular(SMALL), MUTED);
     let line = drawn.right() + 10.0..=rect.right() - EDGE;
     painter.hline(line, y, Stroke::new(1.0, LINE));
+}
+
+/// The words of a combo, in as many lines as they need, and the letters left over.
+struct ComboRow<'a> {
+    combo: &'a Combo,
+    /// Its place among all combos.
+    index: usize,
+    words: &'a [Word],
+    selected: Option<usize>,
+    scroll_here: bool,
+}
+
+impl ComboRow<'_> {
+    /// `clicked` gets the place of the combo and the word.
+    fn show(&self, ui: &mut Ui, clicked: &mut Option<(usize, usize)>, hovered: &mut Option<usize>) {
+        const PADDING: f32 = 8.0;
+        const ABOVE: f32 = 5.0;
+        let width = ui.available_width();
+        let mut at = vec2(EDGE - PADDING, ABOVE);
+        // Moves on by one item, to the next line if it does not fit in this one.
+        let mut place = |item: f32| {
+            if at.x + item > width - EDGE + PADDING && at.x > EDGE {
+                at = vec2(EDGE - PADDING, at.y + ROW_HEIGHT);
+            }
+            let start = at;
+            at.x += item;
+            start
+        };
+        let painter = ui.painter().clone();
+        let small = |text: String| painter.layout_no_wrap(text, regular(SMALL), MUTED);
+        let mut items = Vec::with_capacity(self.combo.words.len());
+        for item in &self.combo.words {
+            let text = self.words[item.word].unit.word.clone();
+            let text = painter.layout_no_wrap(text, regular(WORD), TEXT);
+            let others = (item.others > 0).then(|| small(format!("+{}", item.others)));
+            let more = others.as_ref().map_or(0.0, |others| 5.0 + others.size().x);
+            let size = PADDING + text.size().x + 6.0 + MARKER_SIZE + more + PADDING;
+            items.push((place(size), size, item, text, others));
+        }
+        let left = self.combo.left.text();
+        let left = (!left.is_empty()).then(|| {
+            let text = small(format!("leaves {left}"));
+            (place(PADDING + text.size().x + PADDING), text)
+        });
+
+        let height = at.y + ROW_HEIGHT + ABOVE;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        if self.scroll_here {
+            ui.scroll_to_rect(rect, None);
+        }
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let line = Stroke::new(1.0, SURFACE);
+        painter.hline(rect.shrink2(vec2(EDGE, 0.0)).x_range(), rect.bottom(), line);
+        let middle = |offset: Vec2, x: f32| rect.min + offset + vec2(x, ROW_HEIGHT / 2.0);
+        let draw = |x: Pos2, text: Arc<egui::Galley>| {
+            let place = Align2::LEFT_CENTER.anchor_size(x, text.size());
+            painter.galley(place.min, text, TEXT);
+            place.right()
+        };
+        for (at, (offset, size, item, text, others)) in items.into_iter().enumerate() {
+            let word = &self.words[item.word];
+            let place = Rect::from_min_size(rect.min + offset, vec2(size, ROW_HEIGHT)).shrink(1.0);
+            let id = ui.scope_id().with(("combo", self.index, at));
+            let mut response = ui.interact(place, id, Sense::click());
+            let selected = self.selected == Some(item.word);
+            response.widget_info(|| {
+                let label = format!("{}, {}", word.unit.word, kind_name(word.unit.kind));
+                WidgetInfo::selected(Role::Button, true, selected, label)
+            });
+            let pointed = response.hovered() || response.has_focus();
+            if pointed || selected {
+                let fill = if selected { RAISED } else { SURFACE };
+                painter.rect_filled(place, 6, fill);
+            }
+            if selected || response.has_focus() {
+                let ring = Stroke::new(1.0, AMBER);
+                painter.rect_stroke(place, 6, ring, StrokeKind::Inside);
+            }
+            let right = draw(middle(offset, PADDING), text);
+            let marker = pos2(right + 6.0 + MARKER_SIZE / 2.0, place.center().y);
+            paint_marker(&painter, marker, word.unit.kind);
+            if let Some(others) = others {
+                draw(marker + vec2(MARKER_SIZE / 2.0 + 5.0, 0.0), others);
+                let hint = match item.others {
+                    1 => "Another word has the same letters. Click to see it.".to_owned(),
+                    count => {
+                        format!("{count} more words have the same letters. Click to see them.")
+                    }
+                };
+                response = response.on_hover_text(hint);
+            }
+            if pointed {
+                *hovered = Some(item.word);
+            }
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+            }
+            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                *clicked = Some((self.index, item.word));
+            }
+        }
+        if let Some((offset, text)) = left {
+            draw(middle(offset, PADDING), text);
+        }
+    }
 }
 
 struct WordRow<'a> {
@@ -1516,6 +1921,7 @@ mod tests {
             focus_letters: true,
             scroll_to_top: false,
             show_selected: false,
+            show_combo: None,
             filters_open: false,
             hovered: None,
             hand_since: LONG_AGO,
@@ -2042,6 +2448,200 @@ mod tests {
         click(&ctx, &mut app, "Undo");
         assert_eq!(app.state.query.hand, "retainscat");
         assert!(!has_text(&run(&ctx, &mut app, vec![]), "Undo"));
+    }
+
+    /// Runs frames until the search for combos is over.
+    fn finish_combos(ctx: &egui::Context, app: &mut App) -> egui::FullOutput {
+        run(ctx, app, vec![]);
+        while app.state.combos().1 == Progress::Searching {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        run(ctx, app, vec![])
+    }
+
+    #[test]
+    fn combos_are_listed_in_their_own_tab() {
+        let ctx = egui::Context::default();
+        let mut app = app("pirebsaknate");
+        click(&ctx, &mut app, "Combos");
+        let output = finish_combos(&ctx, &mut app);
+        assert!(has_text(&output, "All 12 letters used"));
+        assert!(has_text(&output, "These are the best 200."));
+        assert!(has_text(&output, "No letters left"));
+
+        // A word shows its stats, and those with the same letters.
+        app.state.query.hand = "retains".to_owned();
+        finish_combos(&ctx, &mut app);
+        click(&ctx, &mut app, "anestri");
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "Budget"));
+        click(&ctx, &mut app, "nastier");
+        assert_eq!(app.state.selected_word().unwrap().unit.word, "nastier");
+
+        app.state.query.hand = "retains".repeat(6);
+        run(&ctx, &mut app, vec![]);
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(&output, "Too many letters for combos"));
+    }
+
+    #[test]
+    fn a_clicked_word_of_a_combo_stays_in_view() {
+        let ctx = egui::Context::default();
+        let mut app = app("retainscatx");
+        app.state.tab = Tab::Combos;
+        let drawn = texts(&finish_combos(&ctx, &mut app));
+        let low = drawn.iter().filter(|(_, place)| place.bottom() < 630.0);
+        let words = low.filter(|(text, _)| app.state.words().iter().any(|w| w.unit.word == *text));
+        let lowest = words.max_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        let (word, place) = lowest.unwrap().clone();
+        click(&ctx, &mut app, &word);
+        for _ in 0..4 {
+            run(&ctx, &mut app, vec![]);
+        }
+        let drawn = texts(&run(&ctx, &mut app, vec![]));
+        let top_of = |wanted: &str| {
+            let found = drawn.iter().find(|(text, _)| text == wanted);
+            found.map(|(_, place)| place.top())
+        };
+        let details = top_of("Played it").unwrap();
+        assert!(place.top() > details, "it would not have been covered");
+        assert!(top_of(&word).unwrap() < details - 40.0);
+    }
+
+    #[test]
+    fn combos_can_be_limited_to_those_with_a_word() {
+        let ctx = egui::Context::default();
+        let mut app = app("retainscatx");
+        app.state.query.filters.starts_with = "retains".to_owned();
+        click(&ctx, &mut app, "retains");
+        app.state.query.filters.starts_with.clear();
+        run(&ctx, &mut app, vec![]);
+        // The tab has the same name, but comes first.
+        let drawn = texts(&run(&ctx, &mut app, vec![]));
+        assert_eq!(drawn.iter().filter(|(text, _)| text == "Combos").count(), 2);
+        app.state.set_combos_with(app.state.selected());
+        click(&ctx, &mut app, "Combos");
+        assert!(has_text(
+            &finish_combos(&ctx, &mut app),
+            "Only with RETAINS"
+        ));
+        click(&ctx, &mut app, "Show all");
+        assert_eq!(app.state.combos_with(), None);
+
+        // The word's stats move up a little once that row is gone.
+        run(&ctx, &mut app, vec![]);
+        run(&ctx, &mut app, vec![]);
+        let output = run(&ctx, &mut app, vec![]);
+        let drawn = texts(&output);
+        let (_, button) = drawn.iter().rfind(|(text, _)| text == "Combos").unwrap();
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: button.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(
+                &ctx,
+                &mut app,
+                vec![egui::Event::PointerMoved(button.center())],
+            );
+            run(&ctx, &mut app, vec![press]);
+        }
+        assert_eq!(app.state.combos_with(), app.state.selected());
+    }
+
+    #[test]
+    fn letters_that_would_help_are_listed() {
+        let ctx = egui::Context::default();
+        let mut app = app("bdgorstu");
+        click(&ctx, &mut app, "One more letter");
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(&output, "+305"));
+        // It also helps while nothing can be spelled.
+        app.state.query.hand = "zo".to_owned();
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.view(), View::NoWords);
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "zoo"));
+        app.state.query.hand.clear();
+        run(&ctx, &mut app, vec![]);
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(&output, "What can you spell?"));
+    }
+
+    #[test]
+    fn combos_fit_in_any_window() {
+        for width in [360.0, 440.0, 760.0, 1000.0] {
+            let ctx = egui::Context::default();
+            let mut app = app("pirebsaknateqvvyw");
+            app.window = window(width, 900.0);
+            app.state.tab = Tab::Combos;
+            let output = finish_combos(&ctx, &mut app);
+            let drawn = texts(&output);
+            let (_, heading) = drawn
+                .iter()
+                .find(|(text, _)| text.ends_with("left") && !text.contains(" of "))
+                .expect("the list should have a heading");
+            let limit = if width >= WIDE {
+                width - (width * 0.32).clamp(300.0, 400.0)
+            } else {
+                width
+            };
+            let list: Vec<_> = drawn
+                .iter()
+                .filter(|(text, place)| {
+                    !text.is_empty()
+                        && place.top() > heading.bottom()
+                        && place.bottom() < 850.0
+                        && place.left() < limit
+                })
+                .collect();
+            assert!(list.len() > 20);
+            for (at, (a, a_place)) in list.iter().enumerate() {
+                assert!(a_place.left() >= 0.0 && a_place.right() <= limit, "{a}");
+                for (b, b_place) in &list[at + 1..] {
+                    let apart = !a_place.shrink(1.0).intersects(b_place.shrink(1.0));
+                    assert!(apart, "{a:?} and {b:?} overlap at {width}");
+                }
+            }
+        }
+    }
+
+    /// Run with `cargo test --release -p tob-app -- --ignored --nocapture _times`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn combo_frame_times() {
+        for hand in [
+            "vgneoxtrhagumtiltsojrvysotabmdqanb",
+            "aaaeeeeiiiooouuuaaeeiioouurstlnbcd",
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = app(hand);
+            app.state.tab = Tab::Combos;
+            let start = Instant::now();
+            let mut times = Vec::new();
+            let mut first = None;
+            while app.state.combos().1 == Progress::Searching {
+                times.push(frame(&ctx, &mut app, vec![]));
+                if first.is_none() && !app.state.combos().0.is_empty() {
+                    first = Some(start.elapsed());
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            let (total, end) = (start.elapsed(), app.state.combos());
+            times.sort();
+            println!(
+                "{hand}: first after {first:.1?}, {:?} with {} after {total:.1?}",
+                end.1,
+                end.0.len(),
+            );
+            println!(
+                "  {} frames: median {:.2?}, 99% under {:.2?}, worst {:.2?}",
+                times.len(),
+                times[times.len() / 2],
+                times[times.len() * 99 / 100],
+                times[times.len() - 1],
+            );
+        }
     }
 
     #[test]

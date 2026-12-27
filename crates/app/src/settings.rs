@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::files::write_problem;
 use crate::log;
 use crate::query::{Filters, Sort};
+use tob_core::ComboOrder;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +17,7 @@ pub struct Settings {
     pub scan_key: Option<String>,
     pub always_on_top: bool,
     pub sort: Sort,
+    pub combo_order: ComboOrder,
     pub filters: Filters,
     /// The folder the user chose for the game's word files.
     pub words_folder: Option<PathBuf>,
@@ -118,6 +120,7 @@ mod tests {
             scan_key: Some("Ctrl+F9".to_owned()),
             always_on_top: true,
             sort: Sort::DamagePerSecond,
+            combo_order: ComboOrder::LongestWords,
             filters: Filters {
                 min_len: 5,
                 must_include: "QU".to_owned(),
@@ -171,6 +174,7 @@ mod tests {
         fs::write(&file, old).unwrap();
         let store = Store::open(file.clone());
         assert_eq!(store.saved().sort, Sort::Damage);
+        assert_eq!(store.saved().combo_order, ComboOrder::FewestWords);
         assert_eq!(store.saved().filters.repeats, RepeatRule::NoRepeats);
         assert!(!store.saved().filters.kinds.mods);
         assert!(store.saved().filters.effects.is_empty());

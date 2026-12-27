@@ -1,9 +1,12 @@
 //! The app's state and the rules for changing it. No drawing code.
 
-use tob_core::{LetterCounts, Word, WordList};
+use std::sync::Arc;
 
+use tob_core::{Combo, ComboOrder, LetterCounts, MAX_COMBO_LETTERS, Word, WordList};
+
+use crate::combos::{Progress, Search, Task};
 use crate::loader::{LoadFailure, LoadResult};
-use crate::query::{Query, Results};
+use crate::query::{Gain, Query, Results, Row};
 use crate::scan::Letter;
 
 /// Stands for a letter that was not read for certain. Searches ignore it.
@@ -12,7 +15,7 @@ pub const UNSURE: char = '?';
 enum Data {
     Loading,
     Failed(LoadFailure),
-    Ready(WordList),
+    Ready(Arc<WordList>),
 }
 
 /// What the results area should show.
@@ -29,14 +32,35 @@ pub enum View<'a> {
     Results,
 }
 
+/// What is listed for the hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Words,
+    /// Sets of words that use up the hand.
+    Combos,
+    /// What one more letter would add.
+    Letters,
+}
+
 pub struct State {
     data: Data,
+    pub tab: Tab,
+    pub combo_order: ComboOrder,
+    /// The word that all combos must have.
+    with: Option<usize>,
+    /// The search for combos, and the word and order it is for. It is always for `answered`.
+    combos: Option<(Option<usize>, ComboOrder, Search)>,
+    /// For `answered`, once asked for.
+    gains: Option<Vec<Gain>>,
     /// Edited directly by the UI, which then calls [`Self::refresh`].
     pub query: Query,
     /// The query that `results` belongs to.
     answered: Option<Query>,
     results: Results,
     selected: Option<usize>,
+    /// The listed words that have the same letters as the selected one.
+    same_letters: Vec<usize>,
     /// The likely letters for each [`UNSURE`] in the hand, in order.
     unsure: Vec<Vec<char>>,
     /// The words taken out of the hand since it was last scanned or edited, oldest first.
@@ -54,10 +78,16 @@ impl State {
     pub fn new() -> Self {
         Self {
             data: Data::Loading,
+            tab: Tab::default(),
+            combo_order: ComboOrder::default(),
+            with: None,
+            combos: None,
+            gains: None,
             query: Query::default(),
             answered: None,
             results: Results::default(),
             selected: None,
+            same_letters: Vec::new(),
             unsure: Vec::new(),
             played: Vec::new(),
         }
@@ -67,6 +97,7 @@ impl State {
     pub fn set_hand(&mut self, hand: &[Letter]) {
         self.played.clear();
         self.unsure.clear();
+        self.with = None;
         self.query.hand.clear();
         for letter in hand {
             match letter {
@@ -115,6 +146,9 @@ impl State {
             return;
         };
         let word = word.unit.word.clone();
+        if self.with == self.selected {
+            self.with = None;
+        }
         let hand = &self.query.hand;
         let used = letters_used(hand, &word);
         let left = hand.chars().zip(used).filter(|(_, used)| !used);
@@ -144,11 +178,15 @@ impl State {
         self.answered = None;
         self.results = Results::default();
         self.selected = None;
+        self.same_letters.clear();
+        self.with = None;
+        self.combos = None;
+        self.gains = None;
     }
 
     pub fn finish_loading(&mut self, result: LoadResult) {
         self.data = match result {
-            Ok(list) => Data::Ready(list),
+            Ok(list) => Data::Ready(Arc::new(list)),
             Err(failure) => Data::Failed(failure),
         };
         self.refresh();
@@ -165,10 +203,98 @@ impl State {
         self.results = self.query.run(list);
         self.answered = Some(self.query.clone());
         // Keep the selection only while its word is still listed.
-        self.selected = self
-            .selected
-            .filter(|&i| self.results.rows.contains(&crate::query::Row::Word(i)));
+        let listed = |&i: &usize| self.results.rows.contains(&Row::Word(i));
+        self.selected = self.selected.filter(listed);
+        self.with = self.with.filter(listed);
+        self.find_same_letters();
+        // This also cancels a search for the old letters.
+        self.combos = None;
+        self.gains = None;
         true
+    }
+
+    /// Finds what the current tab shows. Call after [`Self::refresh`]. Returns whether a new search
+    /// for combos began. `on_change` runs on another thread when it has found something.
+    pub fn prepare(&mut self, on_change: impl Fn() + Send + 'static) -> bool {
+        let Data::Ready(list) = &self.data else {
+            return false;
+        };
+        match self.tab {
+            Tab::Words => {}
+            Tab::Letters => {
+                self.gains.get_or_insert_with(|| self.query.gains(list));
+            }
+            Tab::Combos => {
+                let wanted = (self.with, self.combo_order);
+                let current = self.combos.as_ref();
+                let is_current = current.is_some_and(|(with, order, _)| (*with, *order) == wanted);
+                if is_current || self.too_long_for_combos() || self.results.shown == 0 {
+                    return false;
+                }
+                let task = Task {
+                    list: list.clone(),
+                    usable: listed_words(&self.results).collect(),
+                    hand: LetterCounts::new(&self.query.hand),
+                    with: self.with,
+                    order: self.combo_order,
+                };
+                self.combos = Some((wanted.0, wanted.1, Search::start(task, on_change)));
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether there are more letters than any rack has, which would take too long.
+    pub fn too_long_for_combos(&self) -> bool {
+        self.letter_count() > MAX_COMBO_LETTERS
+    }
+
+    /// The best combos so far, and whether that is all.
+    pub fn combos(&self) -> (Arc<Vec<Combo>>, Progress) {
+        match &self.combos {
+            Some((_, _, search)) => search.found(),
+            None => (Arc::default(), Progress::Searching),
+        }
+    }
+
+    /// Whether the search is so young that it is not worth mentioning.
+    pub fn combos_just_began(&self) -> bool {
+        let search = self.combos.as_ref();
+        search.is_none_or(|(_, _, search)| search.age().as_millis() < 150)
+    }
+
+    /// The word that all combos must have.
+    pub fn combos_with(&self) -> Option<usize> {
+        self.with
+    }
+
+    pub fn set_combos_with(&mut self, word: Option<usize>) {
+        self.with = word;
+    }
+
+    /// The letters that would add words, best first.
+    pub fn gains(&self) -> &[Gain] {
+        self.gains.as_deref().unwrap_or_default()
+    }
+
+    /// The listed words that have the same letters as the selected one.
+    pub fn same_letters(&self) -> &[usize] {
+        &self.same_letters
+    }
+
+    fn find_same_letters(&mut self) {
+        let same = match (&self.data, self.selected) {
+            (Data::Ready(list), Some(selected)) => {
+                let words = list.words();
+                let letters = &words[selected].letters;
+                listed_words(&self.results)
+                    .filter(|&i| i != selected && words[i].letters == *letters)
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        self.same_letters = same;
     }
 
     pub fn view(&self) -> View<'_> {
@@ -210,7 +336,15 @@ impl State {
     /// Selects a word, or clears the selection if it is already selected.
     pub fn toggle_selected(&mut self, index: usize) {
         self.selected = (self.selected != Some(index)).then_some(index);
+        self.find_same_letters();
     }
+}
+
+fn listed_words(results: &Results) -> impl Iterator<Item = usize> {
+    results.rows.iter().filter_map(|row| match row {
+        Row::Word(index) => Some(*index),
+        Row::Header { .. } => None,
+    })
 }
 
 /// Which letters of the hand spell `word`.
@@ -231,7 +365,6 @@ pub mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::query::Row;
 
     /// The game's real words, loaded once for all tests.
     pub static LIST: LazyLock<WordList> = LazyLock::new(|| {
@@ -418,6 +551,142 @@ pub mod tests {
         assert_eq!(state.letter_count(), 1);
         state.undo_play();
         assert_eq!(state.query.hand, " re-TaIns  x");
+    }
+
+    /// Waits for the search to end and gives the words of each combo with the letters left over.
+    pub fn all_combos(state: &mut State) -> Vec<(Vec<String>, String)> {
+        state.tab = Tab::Combos;
+        state.refresh();
+        state.prepare(|| {});
+        while state.combos().1 == Progress::Searching {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let word = |index: usize| state.words()[index].unit.word.clone();
+        let combos = state.combos().0;
+        let combos = combos.iter().map(|combo| {
+            let words = combo.words.iter().map(|w| word(w.word)).collect();
+            (words, combo.left.text())
+        });
+        combos.collect()
+    }
+
+    #[test]
+    fn combos_follow_the_filters_and_the_order() {
+        let mut state = ready("pirebsaknate");
+        assert!(all_combos(&mut state)[0].1.is_empty());
+        assert_eq!(state.combos().1, Progress::Certain);
+
+        state.query.filters.kinds.harvester = false;
+        state.query.filters.kinds.mods = false;
+        let combos = all_combos(&mut state);
+        let towers = |name: &String| {
+            let word = LIST.words().iter().find(|w| w.unit.word == *name);
+            word.unwrap().unit.kind == tob_core::Kind::Tower
+        };
+        assert!(combos.iter().flat_map(|combo| &combo.0).all(towers));
+
+        // Nothing new is searched until something changes.
+        assert!(!state.prepare(|| {}));
+        state.combo_order = ComboOrder::LongestWords;
+        assert!(state.prepare(|| {}));
+        // The sort of the word list makes no difference.
+        let longest = all_combos(&mut state);
+        state.query.sort = crate::query::Sort::Damage;
+        assert_eq!(all_combos(&mut state), longest);
+    }
+
+    #[test]
+    fn combos_with_a_word_use_the_letters_that_remain() {
+        let mut state = ready("retainscatx");
+        select(&mut state, "retains");
+        state.set_combos_with(state.selected());
+        let with = all_combos(&mut state);
+        assert!(with.iter().all(|combo| combo.0[0] == "retains"));
+        // The others with the same letters are counted, but not used again.
+        assert_eq!(state.combos().0[0].words[0].others, 8);
+        assert!(
+            with.iter()
+                .any(|combo| combo.0 == ["retains", "act"] && combo.1 == "X")
+        );
+
+        // Playing it leaves the same combos, without the word.
+        state.play_selected();
+        let after = all_combos(&mut state);
+        assert_eq!(state.combos_with(), None);
+        let rest = with
+            .into_iter()
+            .map(|(words, left)| (words[1..].to_vec(), left));
+        assert_eq!(rest.collect::<Vec<_>>(), after);
+
+        // A word that uses the whole hand is a combo by itself.
+        let mut state = ready("cat");
+        select(&mut state, "cat");
+        state.set_combos_with(state.selected());
+        assert_eq!(
+            all_combos(&mut state),
+            [(vec!["cat".to_owned()], String::new())]
+        );
+    }
+
+    #[test]
+    fn a_word_is_no_longer_required_once_it_cannot_be_used() {
+        let with_cat = || {
+            let mut state = ready("catdog");
+            select(&mut state, "cat");
+            state.set_combos_with(state.selected());
+            state
+        };
+        let mut state = with_cat();
+        state.query.filters.min_len = 4;
+        state.refresh();
+        assert_eq!(state.combos_with(), None);
+        let mut state = with_cat();
+        state.set_hand(&"CATS".chars().map(Letter::Sure).collect::<Vec<_>>());
+        assert_eq!(state.combos_with(), None);
+    }
+
+    #[test]
+    fn a_new_hand_or_filter_cancels_the_search_for_combos() {
+        let mut state = ready("vgneoxtrhagumtiltsojrvysotabmdqanb");
+        state.tab = Tab::Combos;
+        for change in [
+            (|state: &mut State| state.query.filters.min_len = 4) as fn(&mut State),
+            |state| state.set_hand(&[Letter::Sure('A')]),
+        ] {
+            // Its closure lives as long as the search does.
+            let alive = Arc::new(());
+            let held = alive.clone();
+            assert!(state.prepare(move || {
+                let _ = &held;
+            }));
+            assert_eq!(Arc::strong_count(&alive), 2);
+            change(&mut state);
+            state.refresh();
+            let start = std::time::Instant::now();
+            while Arc::strong_count(&alive) > 1 {
+                assert!(start.elapsed().as_millis() < 1000, "it still runs");
+                std::thread::yield_now();
+            }
+        }
+        assert!(state.combos().0.is_empty());
+    }
+
+    #[test]
+    fn hands_longer_than_any_rack_have_no_combos() {
+        let mut state = ready(&"retains".repeat(6));
+        state.tab = Tab::Combos;
+        assert!(state.too_long_for_combos());
+        assert!(!state.prepare(|| {}));
+    }
+
+    #[test]
+    fn words_with_the_same_letters_are_found() {
+        let mut state = ready("retains");
+        select(&mut state, "nastier");
+        assert_eq!(state.same_letters().len(), 8);
+        state.query.filters.starts_with = "na".to_owned();
+        state.refresh();
+        assert!(state.same_letters().is_empty());
     }
 
     #[test]

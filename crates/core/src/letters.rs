@@ -1,6 +1,6 @@
 /// How many of each letter A-Z a word or a hand contains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LetterCounts([u8; 26]);
+pub struct LetterCounts(pub(crate) [u8; 26]);
 
 impl LetterCounts {
     /// Counts the letters in `text`, ignoring case and anything outside A-Z.
@@ -27,6 +27,28 @@ impl LetterCounts {
     /// How many letters there are in total.
     pub fn total(&self) -> usize {
         self.0.iter().map(|&count| usize::from(count)).sum()
+    }
+
+    /// What is left of these letters once `other` is taken out.
+    pub fn minus(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|i| {
+            self.0[i].saturating_sub(other.0[i])
+        }))
+    }
+
+    /// The letters in alphabetical order, in capitals.
+    pub fn text(&self) -> String {
+        let letters = (b'A'..=b'Z').zip(&self.0);
+        let letters = letters.flat_map(|(letter, &count)| (0..count).map(move |_| letter));
+        letters.map(char::from).collect()
+    }
+
+    /// The one letter that `hand` lacks to spell this, starting with A at 0. `None` if it lacks
+    /// nothing, or more than one.
+    pub(crate) fn only_missing(&self, hand: &Self) -> Option<usize> {
+        let missing = self.minus(hand);
+        let first = missing.0.iter().position(|&count| count > 0)?;
+        (missing.total() == 1).then_some(first)
     }
 
     /// True if any letter appears more than once.
@@ -69,6 +91,24 @@ mod tests {
         assert!(!LetterCounts::new("abc").has_repeat());
         assert!(LetterCounts::new("abA").has_repeat());
         assert!(!LetterCounts::default().has_repeat());
+    }
+
+    #[test]
+    fn letters_are_taken_out() {
+        let left = LetterCounts::new("retains").minus(&LetterCounts::new("rats"));
+        assert_eq!(left.text(), "EIN");
+        assert_eq!(LetterCounts::new("banana").text(), "AAABNN");
+        assert_eq!(LetterCounts::default().text(), "");
+    }
+
+    #[test]
+    fn one_missing_letter_is_found() {
+        let missing = |word, hand| LetterCounts::new(word).only_missing(&LetterCounts::new(hand));
+        assert_eq!(missing("cat", "ct"), Some(0));
+        assert_eq!(missing("zoo", "zo"), Some(14));
+        assert_eq!(missing("cat", "tac"), None);
+        assert_eq!(missing("cat", "c"), None);
+        assert_eq!(missing("zoo", "z"), None);
     }
 
     #[test]
