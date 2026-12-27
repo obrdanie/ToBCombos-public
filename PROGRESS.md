@@ -7,7 +7,7 @@
 | 2b. First look at the game screen | Done, 2026-12-26 | `phase-2b-first-look` |
 | 3. Capture the game window | Done, 2026-12-26 | `phase-3-capture` |
 | 4. Read the letters | Done, 2026-12-26; labels not yet confirmed by the user | `phase-4-read-letters` |
-| 5. Scanning and live updates | Next | |
+| 5. Scanning and live updates | Built, 2026-12-26; the user is testing it with the game | `phase-5-live-scanning` |
 
 ## Phase 1: Word finder
 
@@ -364,3 +364,79 @@ Save these with **Save screenshot** and add them to the fixtures:
 - Tiles are missed or unknown while they move, for example in the middle of typing. Two matching
   reads are needed, as planned.
 - `NoRack` means "keep the last results".
+
+## Phase 5: Scanning and live updates
+
+Built and tested with a stand-in window. **Not yet run against the real game.**
+
+### Built
+
+- **Scan**, a **Manual / Auto** switch (Manual is the default), **Resume**, and a scan key.
+- `scan.rs` holds the rules: when to take pictures and when to believe a reading. It has no threads
+  and is given the time, so its tests do not wait.
+- `game.rs` has a second thread, the reader. The capture thread leaves its newest picture for it,
+  and it tells the capture thread how often pictures are wanted.
+- `hotkey.rs` registers the scan key with `global-hotkey` 0.11.0.
+- `live.rs` tests the whole path from a window to letters.
+- Added `tob_vision::hand_area`: the only part of a picture that affects the reading. If it is
+  the same as last time, the picture is not read again.
+
+### Decisions
+
+- **A match means every tile is in the same place,** not only the same letters.
+- **Uncertain readings must also last 0.45 s,** because moving tiles look uncertain too.
+- **0.75 s without a new picture counts as a match.** Windows sends none while nothing changes.
+- **Uncertain letters appear as a highlighted `?`,** which the search ignores, with a button for
+  each of the two likeliest letters. Picking one does not pause Auto. It lasts until the hand changes.
+- **A hand is compared without its order,** so typing a word leaves the letters, the results and
+  the scroll position alone.
+- **Editing cancels a scan in progress.** In Auto, a scan that works also ends a pause, because
+  the edits it protected are gone. A scan that fails leaves it paused.
+- **The scan key is F8.** It can be changed in the app but is not saved until Phase 6. Keys used for
+  typing need Ctrl or Alt, because the chosen key stops working in other programs.
+- **The search still runs on the GUI thread,** although the plan says background. It takes a few
+  milliseconds (see Phase 1), and `App::logic` also runs while the window is minimized.
+- **Pictures are taken** every 0.15 s during a scan and every 0.5 s in Auto.
+
+### Measured with the stand-in (debug build, 1 run)
+
+The stand-in never redraws itself, which is the slowest case: each hand waits the 0.75 s above.
+
+| | Time |
+|---|---|
+| Scan | 1.0 s |
+| New hand in Auto | 0.97 s |
+| Auto after the game is restored | 1.0 s |
+| Scan when the game is not running | 0.34 s |
+
+### Checks
+
+- `cargo fmt --check`, clippy with `-D warnings`, and all ordinary tests pass.
+- The live test passes: `cargo test -p tob-app live -- --ignored --nocapture`. It also confirms that
+  nothing is captured before the first scan. The five live capture tests still pass.
+- The release app starts, and Windows reports F8 as taken while it runs. **Pressing the key was
+  not tested.**
+
+### Still to check with the game
+
+These are the "Done when" items of Phase 5. Tick them in `MASTER_PROMPT.md` once they pass.
+
+- [ ] A first start is in Manual, and the status stays "Game found" until a scan.
+- [ ] F8 scans while the game has the keyboard. Also check that the game does not use F8 itself.
+- [ ] A scan shows its results within about 1.5 seconds.
+- [ ] In Auto, the list follows a new hand within about 1.5 seconds.
+- [ ] Typing a word in the game does not change the results.
+- [ ] Twenty hands match the game. Record each one, and note any `?`.
+- [ ] It works after ToBCombos was minimized and restored.
+- [ ] 30 minutes in Auto, without growing memory (Task Manager) or a visible effect on the game.
+
+If a letter is wrong, use **Save screenshot** before the hand changes.
+
+### Known problems
+
+- Windows does not let F12 be used as a scan key on its own.
+
+### For Phase 6
+
+- Save `Hotkey::name()` and the mode from `Game::scan_state()`. `Hotkey::start` always uses F8, so
+  give it the saved name.

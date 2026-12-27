@@ -5,15 +5,18 @@ use std::path::PathBuf;
 
 use eframe::egui::{
     self, Align2, Color32, ComboBox, DragValue, FontId, Grid, Panel, RichText, Role, ScrollArea,
-    Sense, TextEdit, Ui, ViewportCommand, WidgetInfo, WindowLevel, pos2, vec2,
+    Sense, TextBuffer, TextEdit, TextFormat, Ui, ViewportCommand, WidgetInfo, WindowLevel, pos2,
+    text::LayoutJob, vec2,
 };
 use tob_core::{Kind, MAX_WORD_LEN, MIN_WORD_LEN, Word};
 
 use crate::details::{details, kind_name};
-use crate::game::Game;
+use crate::game::{Game, ScanState};
+use crate::hotkey::Hotkey;
 use crate::loader::Loader;
 use crate::query::{Filters, RepeatRule, Row, Sort};
-use crate::state::{State, View};
+use crate::scan::Mode;
+use crate::state::{State, UNSURE, View};
 
 const ROW_HEIGHT: f32 = 22.0;
 const PREVIEW_HEIGHT: f32 = 140.0;
@@ -27,6 +30,7 @@ pub struct App {
     folder: PathBuf,
     loader: Option<Loader>,
     game: Game,
+    hotkey: Hotkey,
     preview: Option<egui::TextureHandle>,
     always_on_top: bool,
     focus_letters: bool,
@@ -35,11 +39,15 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context, folder: PathBuf) -> Self {
+        let repaint = ctx.clone();
+        let game = Game::start(move || repaint.request_repaint());
+        let hotkey = Hotkey::start(game.scan_trigger());
         let mut app = Self {
             state: State::new(),
             folder,
             loader: None,
-            game: Game::start(ctx),
+            game,
+            hotkey,
             preview: None,
             always_on_top: false,
             focus_letters: true,
@@ -64,10 +72,23 @@ impl App {
         }
     }
 
+    /// Shows newly read letters. Works while the window is hidden.
+    fn poll_game(&mut self) {
+        if let Some(hand) = self.game.take_hand() {
+            self.state.set_hand(&hand);
+            self.scroll_to_top |= self.state.refresh();
+        }
+    }
+
     fn show(&mut self, ui: &mut Ui) {
+        self.choose_hotkey(ui);
+        let scan = self.game.scan_state();
         Panel::top("controls").show(ui, |ui| {
             ui.add_space(6.0);
             self.letters_row(ui);
+            self.unsure_row(ui);
+            self.scan_rows(ui, &scan);
+            ui.separator();
             self.filter_rows(ui);
             ui.add_space(4.0);
         });
@@ -79,7 +100,7 @@ impl App {
         // Search before drawing the rest, so the list never lags behind the controls.
         self.scroll_to_top |= self.state.refresh();
 
-        Panel::bottom("status").show(ui, |ui| self.status_row(ui));
+        Panel::bottom("status").show(ui, |ui| self.status_row(ui, &scan));
         if let Some(word) = self.state.selected_word() {
             Panel::bottom("details").show(ui, |ui| details_panel(ui, word));
         }
@@ -90,22 +111,132 @@ impl App {
         ui.horizontal(|ui| {
             let label = ui.label("Letters");
             let clear_width = 60.0;
+            let font = FontId::monospace(20.0);
+            let mut layouter = |ui: &Ui, text: &dyn TextBuffer, _wrap_width: f32| {
+                let job = letters_layout(ui, text.as_str(), &font);
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
             let letters = ui
                 .add(
                     TextEdit::singleline(&mut self.state.query.hand)
-                        .hint_text("Type your hand")
-                        .font(FontId::monospace(20.0))
+                        .hint_text("Scan or type your hand")
+                        .font(font.clone())
+                        .layouter(&mut layouter)
                         .desired_width(ui.available_width() - clear_width),
                 )
                 .labelled_by(label.id);
             if std::mem::take(&mut self.focus_letters) {
                 letters.request_focus();
             }
+            let mut edited = letters.changed();
             if ui.button("Clear").clicked() {
                 self.state.query.hand.clear();
                 letters.request_focus();
+                edited = true;
+            }
+            if edited {
+                self.state.hand_edited();
+                self.game.letters_edited();
             }
         });
+    }
+
+    /// Offers the likely letters for tiles that were not read for certain. Picking one does not
+    /// pause Auto mode, because the letters still match the game.
+    fn unsure_row(&mut self, ui: &mut Ui) {
+        if self.state.unsure().is_empty() {
+            return;
+        }
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            let color = ui.visuals().warn_fg_color;
+            for (index, guesses) in self.state.unsure().iter().enumerate() {
+                if guesses.is_empty() {
+                    ui.colored_label(color, "Unreadable: type over the ?");
+                    continue;
+                }
+                ui.colored_label(color, "Which is it?");
+                for &guess in guesses {
+                    if ui.button(guess.to_string()).clicked() {
+                        picked = Some((index, guess));
+                    }
+                }
+            }
+        });
+        if let Some((index, letter)) = picked {
+            self.state.settle(index, letter);
+        }
+    }
+
+    fn scan_rows(&mut self, ui: &mut Ui, scan: &ScanState) {
+        ui.horizontal_wrapped(|ui| {
+            let button = egui::Button::new("Scan");
+            if ui.add_enabled(!scan.scanning, button).clicked() {
+                self.game.scan();
+            }
+            let mut mode = scan.mode;
+            ui.selectable_value(&mut mode, Mode::Manual, "Manual")
+                .on_hover_text("Read the game only when you scan");
+            ui.selectable_value(&mut mode, Mode::Auto, "Auto")
+                .on_hover_text("Follow the game as your hand changes");
+            if mode != scan.mode {
+                self.game.set_mode(mode);
+            }
+            if scan.paused && ui.button("Resume").clicked() {
+                self.game.resume();
+            }
+            ui.label("Scan key");
+            if self.hotkey.is_choosing() {
+                ui.label("Press a key…");
+                if ui.button("Cancel").clicked() {
+                    self.hotkey.cancel();
+                }
+            } else if ui
+                .button(self.hotkey.name())
+                .on_hover_text("Works while the game is in front. Click to change it.")
+                .clicked()
+            {
+                self.hotkey.choose();
+                ui.memory_mut(|memory| memory.stop_text_input());
+            }
+        });
+        if let Some(error) = self.hotkey.error() {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        let (text, is_problem) = scan_text(scan, self.hotkey.name());
+        if is_problem {
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+        } else {
+            ui.weak(text);
+        }
+    }
+
+    /// Takes the next key press while the user is choosing a scan key.
+    fn choose_hotkey(&mut self, ui: &Ui) {
+        if !self.hotkey.is_choosing() {
+            return;
+        }
+        let mut pressed = None;
+        ui.input_mut(|input| {
+            input.events.retain(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: down,
+                    modifiers,
+                    ..
+                } => {
+                    if *down {
+                        pressed = Some((*key, *modifiers));
+                    }
+                    false
+                }
+                egui::Event::Text(_) => false,
+                _ => true,
+            });
+        });
+        if let Some((key, modifiers)) = pressed {
+            self.hotkey.pressed(key, modifiers);
+        }
     }
 
     fn filter_rows(&mut self, ui: &mut Ui) {
@@ -192,7 +323,7 @@ impl App {
         }
     }
 
-    fn status_row(&mut self, ui: &mut Ui) {
+    fn status_row(&mut self, ui: &mut Ui, scan: &ScanState) {
         ui.horizontal(|ui| {
             if self.state.view() != View::Loading && !self.state.words().is_empty() {
                 let results = self.state.results();
@@ -202,6 +333,9 @@ impl App {
                     format!("{} of {} words", results.shown, results.spellable)
                 };
                 ui.label(format!("{count}, {} letters", self.state.letter_count()));
+                if is_old(scan) {
+                    ui.colored_label(ui.visuals().warn_fg_color, "(old)");
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -234,7 +368,7 @@ impl App {
                     retry = ui.button("Try again").clicked();
                 });
             }
-            View::NoLetters => message(ui, "Type the letters in your hand.", |_| {}),
+            View::NoLetters => message(ui, "Scan the game, or type your letters.", |_| {}),
             View::NoWords => message(ui, "No words can be spelled with these letters.", |_| {}),
             View::AllFiltered => message(ui, "The filters hide every word.", |ui| {
                 reset_filters = ui.button("Reset filters").clicked();
@@ -286,11 +420,64 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_loader();
+        self.poll_game();
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+}
+
+/// The letters box, with uncertain letters highlighted.
+fn letters_layout(ui: &Ui, text: &str, font: &FontId) -> LayoutJob {
+    let mut job = LayoutJob {
+        break_on_newline: false,
+        ..Default::default()
+    };
+    job.wrap.max_width = f32::INFINITY;
+    let normal = TextFormat::simple(font.clone(), ui.visuals().text_color());
+    let marked = TextFormat {
+        color: ui.visuals().extreme_bg_color,
+        background: ui.visuals().warn_fg_color,
+        ..normal.clone()
+    };
+    for part in text.split_inclusive(UNSURE) {
+        let plain = part.trim_end_matches(UNSURE);
+        job.append(plain, 0.0, normal.clone());
+        if plain.len() < part.len() {
+            job.append(&part[plain.len()..], 0.0, marked.clone());
+        }
+    }
+    job
+}
+
+/// Whether the letters were read from the game but may not match it any more.
+fn is_old(scan: &ScanState) -> bool {
+    scan.has_read && scan.problem.is_some()
+}
+
+/// What scanning is doing, and whether that needs the user's attention.
+fn scan_text(scan: &ScanState, key: &str) -> (String, bool) {
+    if scan.scanning {
+        return ("Scanning…".to_owned(), false);
+    }
+    if let Some(problem) = &scan.problem {
+        let kept = if is_old(scan) {
+            ". Showing the last letters."
+        } else {
+            "."
+        };
+        return (problem.text() + kept, true);
+    }
+    if scan.paused {
+        return ("Paused, because you edited the letters.".to_owned(), true);
+    }
+    let text = match scan.mode {
+        Mode::Auto if scan.has_read => "Following the game.".to_owned(),
+        Mode::Auto => "Looking for your hand…".to_owned(),
+        Mode::Manual => format!("Press Scan or {key} to read your hand."),
+    };
+    (text, false)
 }
 
 fn repeat_name(rule: RepeatRule) -> &'static str {
@@ -494,6 +681,8 @@ mod tests {
     use tob_capture::{Event, RgbaImage, Status};
 
     use super::*;
+    use crate::scan::Seen;
+    use crate::scan::tests::rack;
     use crate::state::tests::ready;
 
     fn app(hand: &str) -> App {
@@ -502,6 +691,7 @@ mod tests {
             folder: PathBuf::new(),
             loader: None,
             game: Game::default(),
+            hotkey: Hotkey::default(),
             preview: None,
             always_on_top: false,
             focus_letters: true,
@@ -519,6 +709,7 @@ mod tests {
             events,
             ..Default::default()
         };
+        app.poll_game();
         let mut output = ctx.run_ui(input, |ui| app.show(ui));
         // There is no graphics card to send these to.
         output.textures_delta.clear();
@@ -683,6 +874,109 @@ mod tests {
             "No screenshot saved: the game is not running."
         ));
         assert!(!app.game.is_saving());
+    }
+
+    /// Has the game show the same thing for a second.
+    fn see(app: &App, seen: &Seen) {
+        let start = Instant::now();
+        for ms in [0, 500, 1000] {
+            app.game
+                .see(seen.clone(), start + Duration::from_millis(ms));
+        }
+    }
+
+    #[test]
+    fn a_scan_fills_in_the_letters() {
+        let ctx = egui::Context::default();
+        let mut app = app("dog");
+        run(&ctx, &mut app, vec![]);
+        // Manual is the default, so nothing is taken in without a scan.
+        see(&app, &rack("RETA", "INS"));
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.query.hand, "dog");
+
+        click(&ctx, &mut app, "Scan");
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "Scanning…"));
+        see(&app, &rack("RETA", "INS"));
+        let output = run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.query.hand, "RETAINS");
+        assert!(has_text(&output, "283 words, 7 letters"));
+    }
+
+    #[test]
+    fn a_failed_scan_keeps_the_letters_and_marks_them_old() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        for seen in [rack("RETAINS", ""), Seen::NoRack] {
+            run(&ctx, &mut app, vec![]);
+            click(&ctx, &mut app, "Scan");
+            see(&app, &seen);
+        }
+        let output = run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.query.hand, "RETAINS");
+        assert!(has_text(
+            &output,
+            "No rack on screen. Showing the last letters."
+        ));
+        assert!(has_text(&output, "(old)"));
+    }
+
+    #[test]
+    fn editing_pauses_auto_until_resumed() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        run(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Auto");
+        see(&app, &rack("CAT", ""));
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.query.hand, "CAT");
+
+        click(&ctx, &mut app, "Clear");
+        run(&ctx, &mut app, vec![egui::Event::Text("dog".into())]);
+        see(&app, &rack("CATS", ""));
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.query.hand, "dog");
+
+        click(&ctx, &mut app, "Resume");
+        see(&app, &rack("CATS", ""));
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.query.hand, "CATS");
+    }
+
+    #[test]
+    fn an_uncertain_letter_is_settled_with_one_click() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        run(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Auto");
+        see(&app, &rack("C?T", ""));
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "Which is it?"));
+        click(&ctx, &mut app, "O");
+        assert_eq!(app.state.query.hand, "COT");
+        assert!(!app.game.scan_state().paused);
+        // Reading the same tiles again does not undo it.
+        see(&app, &rack("C?T", ""));
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.query.hand, "COT");
+    }
+
+    #[test]
+    fn a_new_scan_key_can_be_pressed() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        run(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "F8");
+        let key = egui::Event::Key {
+            key: egui::Key::F9,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        run(&ctx, &mut app, vec![key]);
+        let text = "Press Scan or Ctrl+F9 to read your hand.";
+        assert!(has_text(&run(&ctx, &mut app, vec![]), text));
+        assert_eq!(app.state.query.hand, "");
     }
 
     #[test]

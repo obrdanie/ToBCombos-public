@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use image::{Rgba, imageops};
-use tob_vision::{Reading, RgbaImage, SlotContent, Tile, read};
+use tob_vision::{Reading, RgbaImage, SlotContent, Tile, hand_area, read};
 
 struct Fixture {
     name: String,
@@ -130,6 +130,27 @@ fn every_slot_is_found() {
             "{}",
             fixture.name
         );
+    }
+}
+
+/// The app skips reading when this area has not changed, so nothing else may matter.
+#[test]
+fn only_the_hand_area_decides_the_reading() {
+    if no_pictures() {
+        return;
+    }
+    for fixture in fixtures() {
+        let image = fixture.image();
+        let area = hand_area(image.width(), image.height());
+        let mut masked = image.clone();
+        for (x, y, pixel) in masked.enumerate_pixels_mut() {
+            let across = (area.left..area.left + area.width).contains(&(x as f32));
+            let down = (area.top..area.top + area.height).contains(&(y as f32));
+            if !(across && down) {
+                *pixel = Rgba([255, 0, 255, 255]);
+            }
+        }
+        assert_eq!(read(&masked), read(&image), "{}", fixture.name);
     }
 }
 

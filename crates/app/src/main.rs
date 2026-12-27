@@ -2,8 +2,12 @@
 
 mod details;
 mod game;
+mod hotkey;
+#[cfg(test)]
+mod live;
 mod loader;
 mod query;
+mod scan;
 mod state;
 mod ui;
 
