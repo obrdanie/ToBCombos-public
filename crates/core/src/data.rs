@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{LetterCounts, LoadError};
+use crate::{EffectSet, LetterCounts, LoadError};
 
 /// The shortest word the game accepts.
 pub const MIN_WORD_LEN: usize = 3;
@@ -48,6 +48,22 @@ pub struct Unit {
     pub deltas: Vec<StatDelta>,
 }
 
+impl Unit {
+    /// Damage divided by the attack interval. Leaves out crits and other abilities.
+    pub fn damage_per_second(&self) -> Option<f64> {
+        per_second(self.damage, self.attack_interval)
+    }
+
+    /// The harvest amount divided by the harvest interval.
+    pub fn harvest_rate(&self) -> Option<f64> {
+        per_second(self.harvest_amount, self.harvest_interval)
+    }
+}
+
+fn per_second(amount: Option<f64>, interval: Option<f64>) -> Option<f64> {
+    Some(amount? / interval.filter(|&seconds| seconds > 0.0)?)
+}
+
 /// A special ability of a tower or harvester.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Special {
@@ -71,6 +87,8 @@ pub struct Word {
     /// Whether the game labels this word as cursed.
     pub cursed: bool,
     pub letters: LetterCounts,
+    /// Its abilities, or what it changes. Effects that are not known are left out.
+    pub effects: EffectSet,
 }
 
 /// Every playable word, in the default order: longest first, then highest Scrabble score,
@@ -113,6 +131,7 @@ impl WordList {
                 playable.then(|| Word {
                     cursed: cursed.contains(&unit.word),
                     letters: LetterCounts::new(&unit.word),
+                    effects: EffectSet::of(&unit),
                     unit,
                 })
             })

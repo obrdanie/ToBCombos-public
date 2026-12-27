@@ -39,6 +39,15 @@ pub struct State {
     selected: Option<usize>,
     /// The likely letters for each [`UNSURE`] in the hand, in order.
     unsure: Vec<Vec<char>>,
+    /// The words taken out of the hand since it was last scanned or edited, oldest first.
+    played: Vec<Played>,
+}
+
+/// A word taken out of the hand, and the hand before that.
+struct Played {
+    word: String,
+    hand: String,
+    unsure: Vec<Vec<char>>,
 }
 
 impl State {
@@ -50,11 +59,13 @@ impl State {
             results: Results::default(),
             selected: None,
             unsure: Vec::new(),
+            played: Vec::new(),
         }
     }
 
     /// Shows letters read from the game.
     pub fn set_hand(&mut self, hand: &[Letter]) {
+        self.played.clear();
         self.unsure.clear();
         self.query.hand.clear();
         for letter in hand {
@@ -70,6 +81,8 @@ impl State {
 
     /// Call after the user edits the hand.
     pub fn hand_edited(&mut self) {
+        // Undoing would also throw away the edit.
+        self.played.clear();
         // Once one is gone, it is not known which guesses belong to the others.
         if self.query.hand.matches(UNSURE).count() != self.unsure.len() {
             self.unsure.clear();
@@ -92,6 +105,37 @@ impl State {
                 .hand
                 .replace_range(at..end, letter.encode_utf8(&mut [0; 4]));
             self.unsure.remove(index);
+            self.played.clear();
+        }
+    }
+
+    /// Takes the selected word's letters out of the hand.
+    pub fn play_selected(&mut self) {
+        let Some(word) = self.selected_word() else {
+            return;
+        };
+        let word = word.unit.word.clone();
+        let hand = &self.query.hand;
+        let used = letters_used(hand, &word);
+        let left = hand.chars().zip(used).filter(|(_, used)| !used);
+        let left = left.map(|(letter, _)| letter).collect();
+        self.played.push(Played {
+            word,
+            hand: std::mem::replace(&mut self.query.hand, left),
+            unsure: self.unsure.clone(),
+        });
+    }
+
+    /// The word that [`Self::undo_play`] would put back.
+    pub fn last_played(&self) -> Option<&str> {
+        self.played.last().map(|played| played.word.as_str())
+    }
+
+    /// Gives back the hand from before the last word was played.
+    pub fn undo_play(&mut self) {
+        if let Some(played) = self.played.pop() {
+            self.query.hand = played.hand;
+            self.unsure = played.unsure;
         }
     }
 
@@ -167,6 +211,18 @@ impl State {
     pub fn toggle_selected(&mut self, index: usize) {
         self.selected = (self.selected != Some(index)).then_some(index);
     }
+}
+
+/// Which letters of the hand spell `word`.
+pub fn letters_used(hand: &str, word: &str) -> Vec<bool> {
+    let mut wanted: Vec<char> = word.chars().map(|c| c.to_ascii_uppercase()).collect();
+    hand.chars()
+        .map(|letter| {
+            let letter = letter.to_ascii_uppercase();
+            let found = wanted.iter().position(|&c| c == letter);
+            found.map(|at| wanted.swap_remove(at)).is_some()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -294,5 +350,91 @@ pub mod tests {
         state.toggle_selected(5);
         state.toggle_selected(5);
         assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn a_word_uses_each_letter_of_the_hand_once() {
+        let used = |hand, word| -> String {
+            let used = letters_used(hand, word);
+            used.iter().map(|&u| if u { 'x' } else { '.' }).collect()
+        };
+        assert_eq!(used("RETAINS", "tar"), "x.xx...");
+        assert_eq!(used("goonso", "goon"), "xxxx..");
+        assert_eq!(used("C?T", "cat"), "x.x");
+        assert_eq!(used("", "cat"), "");
+    }
+
+    /// Selects a word by its text, which must be listed.
+    fn select(state: &mut State, word: &str) {
+        let index = state.words().iter().position(|w| w.unit.word == word);
+        let index = index.expect("the word should exist");
+        assert!(state.results().rows.contains(&Row::Word(index)));
+        state.toggle_selected(index);
+    }
+
+    #[test]
+    fn playing_words_and_undoing_gives_back_the_same_hand() {
+        let mut state = ready("");
+        let unsure = Letter::Unsure(vec!['O', 'Q']);
+        let mut hand: Vec<_> = "RETAINSCAT".chars().map(Letter::Sure).collect();
+        hand.insert(3, unsure);
+        state.set_hand(&hand);
+        state.refresh();
+        let before = state.results().clone();
+
+        select(&mut state, "retains");
+        state.play_selected();
+        state.refresh();
+        // The first of each letter is taken, and an uncertain one never is.
+        assert_eq!(state.query.hand, "?CAT");
+        assert_eq!(state.last_played(), Some("retains"));
+        // The word is not listed any more.
+        assert_eq!(state.selected(), None);
+
+        select(&mut state, "cat");
+        state.play_selected();
+        state.refresh();
+        assert_eq!(state.query.hand, "?");
+        assert_eq!(state.view(), View::NoLetters);
+
+        state.undo_play();
+        assert_eq!(state.query.hand, "?CAT");
+        state.undo_play();
+        state.refresh();
+        assert_eq!(state.query.hand, "RET?AINSCAT");
+        assert_eq!(state.unsure(), [vec!['O', 'Q']]);
+        assert_eq!(*state.results(), before);
+        assert_eq!(state.last_played(), None);
+        state.undo_play();
+        assert_eq!(state.query.hand, "RET?AINSCAT");
+    }
+
+    #[test]
+    fn a_typed_hand_comes_back_exactly_as_it_was() {
+        let mut state = ready(" re-TaIns  x");
+        select(&mut state, "retains");
+        state.play_selected();
+        state.refresh();
+        assert_eq!(state.letter_count(), 1);
+        state.undo_play();
+        assert_eq!(state.query.hand, " re-TaIns  x");
+    }
+
+    #[test]
+    fn a_scan_or_an_edit_ends_the_undo() {
+        let play = || {
+            let mut state = ready("retainscat");
+            select(&mut state, "cat");
+            state.play_selected();
+            assert!(state.last_played().is_some());
+            state
+        };
+        let mut state = play();
+        state.set_hand(&[Letter::Sure('A')]);
+        assert_eq!(state.last_played(), None);
+        let mut state = play();
+        state.query.hand.push('x');
+        state.hand_edited();
+        assert_eq!(state.last_played(), None);
     }
 }

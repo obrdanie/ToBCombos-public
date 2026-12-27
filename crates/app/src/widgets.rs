@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 use tob_core::Kind;
 
-use crate::state::UNSURE;
+use crate::state::{UNSURE, letters_used};
 use crate::theme::{
     self, AMBER, AMBER_HOVER, BODY, CONTROL, CORAL, CREAM, CREAM_DIM, INK, LINE, MUTED, ON_TILE,
     RADIUS, RAISED, RAISED_HOVER, SMALL, SURFACE, TEXT, bold, kind_color, regular,
@@ -126,70 +126,6 @@ pub fn quiet_button(ui: &mut Ui, label: &str) -> Response {
     );
     focus_ring(ui, &response, rect);
     response.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-/// A few choices of which one holds. The highlight slides to the chosen one.
-pub fn segments<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, choices: &[(T, &str)]) {
-    const INSET: f32 = 3.0;
-    let widths: Vec<f32> = choices
-        .iter()
-        .map(|(_, label)| width(ui, label, bold(BODY)) + 22.0)
-        .collect();
-    let size = vec2(widths.iter().sum::<f32>() + 2.0 * INSET, CONTROL);
-    let (outer, whole) = ui.allocate_exact_size(size, Sense::hover());
-    let mut rects = Vec::new();
-    let mut x = outer.left() + INSET;
-    for width in widths {
-        rects.push(Rect::from_min_size(
-            pos2(x, outer.top() + INSET),
-            vec2(width, CONTROL - 2.0 * INSET),
-        ));
-        x += width;
-    }
-    let responses: Vec<Response> = rects
-        .iter()
-        .enumerate()
-        .map(|(index, rect)| ui.interact(*rect, whole.id.with(index), Sense::click()))
-        .collect();
-    for (response, (choice, _)) in responses.iter().zip(choices) {
-        if response.clicked() {
-            *value = *choice;
-        }
-    }
-
-    ui.painter().rect_filled(outer, RADIUS, RAISED);
-    if let Some(chosen) = choices.iter().position(|(choice, _)| choice == value) {
-        let time = ui.style().animation_time;
-        let slide = |name: &str, target| {
-            let id = whole.id.with(name);
-            ui.ctx().animate_value_with_time(id, target, time)
-        };
-        // Measured from the left, so that it does not slide when the window is resized.
-        let left = slide("left", rects[chosen].left() - outer.left());
-        let right = slide("right", rects[chosen].right() - outer.left());
-        let thumb = Rect::from_x_y_ranges(
-            outer.left() + left..=outer.left() + right,
-            rects[chosen].y_range(),
-        );
-        ui.painter().rect_filled(thumb, RADIUS - 2, AMBER);
-    }
-    for ((choice, label), response) in choices.iter().zip(responses) {
-        let chosen = choice == value;
-        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, *label));
-        let on = ui
-            .ctx()
-            .animate_bool_responsive(response.id.with("chosen"), chosen);
-        let idle = MUTED.lerp_to_gamma(TEXT, hover(ui, &response));
-        ui.painter().text(
-            response.rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            bold(BODY),
-            idle.lerp_to_gamma(ON_TILE, on),
-        );
-        focus_ring(ui, &response, response.rect.shrink(2.0));
-        response.on_hover_cursor(CursorIcon::PointingHand);
-    }
 }
 
 /// An on-off choice. `kind` adds that kind's shape.
@@ -401,18 +337,6 @@ pub struct HandLook<'a> {
     pub since: f64,
 }
 
-/// Which letters of the hand spell `word`.
-pub fn letters_used(hand: &str, word: &str) -> Vec<bool> {
-    let mut wanted: Vec<char> = word.chars().map(|c| c.to_ascii_uppercase()).collect();
-    hand.chars()
-        .map(|letter| {
-            let letter = letter.to_ascii_uppercase();
-            let found = wanted.iter().position(|&c| c == letter);
-            found.map(|at| wanted.swap_remove(at)).is_some()
-        })
-        .collect()
-}
-
 /// The hand as letter tiles that can be typed in like any text field. The text field works as
 /// usual but draws nothing itself: tiles, cursor and selection are drawn here in its place.
 pub fn hand_field(ui: &mut Ui, hand: &mut String, look: &HandLook) -> Response {
@@ -564,21 +488,4 @@ fn hand_layout(ui: &Ui, text: &str, font: &FontId, pitch: f32) -> std::sync::Arc
         }
         fonts.layout_job(job)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_word_uses_each_letter_of_the_hand_once() {
-        let used = |hand, word| -> String {
-            let used = letters_used(hand, word);
-            used.iter().map(|&u| if u { 'x' } else { '.' }).collect()
-        };
-        assert_eq!(used("RETAINS", "tar"), "x.xx...");
-        assert_eq!(used("goonso", "goon"), "xxxx..");
-        assert_eq!(used("C?T", "cat"), "x.x");
-        assert_eq!(used("", "cat"), "");
-    }
 }
