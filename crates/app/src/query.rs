@@ -59,6 +59,8 @@ pub struct Filters {
     pub kinds: Kinds,
     pub min_len: usize,
     pub hide_cursed: bool,
+    /// The window never turns this on together with `hide_cursed`.
+    pub only_cursed: bool,
     /// Letters the word must contain. A letter given twice is needed twice.
     pub must_include: String,
     pub repeats: RepeatRule,
@@ -73,6 +75,7 @@ impl Default for Filters {
             kinds: Kinds::default(),
             min_len: MIN_WORD_LEN,
             hide_cursed: false,
+            only_cursed: false,
             must_include: String::new(),
             repeats: RepeatRule::Any,
             min_scrabble: 0,
@@ -81,11 +84,27 @@ impl Default for Filters {
 }
 
 impl Filters {
+    /// How many are in use, apart from the kinds.
+    pub fn in_use(&self) -> usize {
+        let usual = Self::default();
+        [
+            self.min_len != usual.min_len,
+            self.hide_cursed || self.only_cursed,
+            !self.must_include.trim().is_empty(),
+            self.repeats != usual.repeats,
+            self.min_scrabble != usual.min_scrabble,
+        ]
+        .into_iter()
+        .filter(|&used| used)
+        .count()
+    }
+
     fn allow(&self, word: &Word, must_include: &LetterCounts) -> bool {
         self.kinds.allows(word.unit.kind)
             && word.unit.word.len() >= self.min_len
             && word.unit.scrabble >= self.min_scrabble
             && !(self.hide_cursed && word.cursed)
+            && (!self.only_cursed || word.cursed)
             && must_include.fits_in(&word.letters)
             && match self.repeats {
                 RepeatRule::Any => true,
@@ -270,6 +289,19 @@ mod tests {
                 .iter()
                 .all(|w| !w.cursed)
         );
+    }
+
+    #[test]
+    fn only_cursed() {
+        let expected: Vec<_> = LIST
+            .solve("goonsus")
+            .into_iter()
+            .filter(|w| w.cursed)
+            .collect();
+        let words = run("goonsus", |q| q.filters.only_cursed = true);
+        assert_eq!(words, expected);
+        assert!(names(&words).contains(&"goon"));
+        assert!(names(&words).contains(&"sus"));
     }
 
     #[test]

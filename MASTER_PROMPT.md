@@ -80,7 +80,7 @@ the last result.
 - Install folder: `steamapps\common\Towers of Babble` in a Steam library.
 - Word data is in `TowersOfBabble_Data\StreamingAssets` under that folder. For
   development, copy `units.json`, `blacklist.txt` and `cursed_words.txt` from there into this
-  repo's root. They are git-ignored.
+  repo's root.
 - `units.json` is about 33 MB: `{"units": [...], "defaults": [...]}`. Ignore `defaults`.
 - All 195,492 unit words are unique, lowercase and a-z only.
 - Every unit has `word`, `kind`, `budget` and `scrabble`. Other fields are optional.
@@ -160,7 +160,8 @@ relying on memory.** Installed toolchain: Rust 1.100.1, `x86_64-pc-windows-msvc`
     content and the player's name. The only pictures allowed are `crates/vision/templates.png`
     (letter shapes), the app's own icon, and the README pictures in `docs/`, which show only
     ToBCombos. The user asked for the last two. Ask before adding any other kind.
-  - the game's files: `units.json`, `blacklist.txt` and `cursed_words.txt`.
+  - the game's own files, except `units.json`, `blacklist.txt` and `cursed_words.txt`, which the
+    user chose to include.
   - personal details: real email addresses, names, or paths that contain a username. Commits use
     the user's GitHub no-reply address.
 
@@ -400,8 +401,8 @@ compare the app with your hand.
 - An app icon, a version number, and no console window in release builds.
 - A short `README.md`: what it does, how to run and build it, known limits, and a note to
   check the developer's position on helper tools, since the game has online leaderboards.
-- An optimized, self-contained `.exe` with the templates embedded and the game's word files
-  left out.
+- An optimized, self-contained `.exe` with the templates embedded. (The word list was left out at
+  first, and built in later as a fallback.)
 
 **Done when**
 - [x] The release `.exe` runs from a folder outside the repo.

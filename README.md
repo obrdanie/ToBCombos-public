@@ -13,7 +13,8 @@ and ToBCombos reads your letters and lists the words, longest first.
 
 ## Get started
 
-You need Windows 11, and *Towers of Babble* installed through Steam. Windows 10 is untested.
+You need Windows 11. Windows 10 is untested. To read your letters from the screen, you also need
+*Towers of Babble* running. Without the game, you can type letters yourself.
 
 1. Open the [Releases page](https://github.com/obrdanie/ToBCombos-public/releases) and download
    `tobcombos.exe`.
@@ -30,15 +31,19 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
 ## Using it
 
 - **Scan** does the same as F8. To use another key, click **Change key** and press the one you want.
-- **Letters** can also be typed in by hand, without the game running.
+- **Your hand** can also be typed in, without the game running.
+- **Point at a word** to see which of your letters it uses.
 - **Click a word** to see its stats, such as damage, range and health.
 - **Sort** the list by length, Scrabble score or damage.
 - **Tower, Harvester and Mod** show or hide each kind of word.
+- **Filters** has the rest: shortest length, lowest score, letters the word must include, and the two
+  below. In a wide window it is always open, at the side.
+- **Hide cursed** leaves cursed words out, and **Only cursed** shows nothing else.
 - **Level rules** help on levels that limit your words, such as "no repeated letter".
 - **Always on top**, at the bottom right, keeps the list visible over the game.
 
 <p align="center">
-  <img src="docs/word-details.png" width="440" alt="The ToBCombos window, with the word hangover selected and its stats at the bottom">
+  <img src="docs/word-details.png" width="440" alt="The ToBCombos window, with the word overhang selected, its letters picked out in the hand, and its stats at the bottom">
 </p>
 
 Sometimes a letter is hard to read. It then shows as a highlighted **?**, with buttons for the
@@ -48,7 +53,6 @@ likeliest letters. Click the right one.
 
 | What you see | What to do |
 |---|---|
-| **Towers of Babble was not found** | In Steam, right-click the game and choose **Manage > Browse local files** to see where it is. Then click **Choose the game's folder…** in ToBCombos and pick that folder. |
 | **Game not running** | Start the game first. |
 | **The game is minimized** | Bring the game's window back. It can be behind other windows, but not minimized. |
 | **No rack on screen** | Your letters must be visible, so close any menu covering them and scan again. |
@@ -67,6 +71,9 @@ your PC, so read it before you share it.
   leaderboards, so check what the developer says about helper tools.
 - To remove the app, delete its folder. Everything it saves is in there.
 
+- The words and their stats come from your installed game, so they stay current. Without it, the app
+  uses a built-in copy, which can be older than the latest game update.
+
 ## Known limits
 
 - Letters in the second row of the rack, and letters under a tooltip, have had little testing.
@@ -82,7 +89,7 @@ your PC, so read it before you share it.
 
 ### Run from source
 
-You need [Rust](https://rustup.rs) with the Visual Studio C++ build tools, and your own copy of the game.
+You need [Rust](https://rustup.rs) with the Visual Studio C++ build tools.
 
 `cargo run --release -p tob-app`
 
@@ -90,25 +97,27 @@ The game's word files are found through Steam. To use other copies, give their f
 `cargo run --release -p tob-app -- "<path to StreamingAssets>"`
 
 The app looks for `units.json`, `blacklist.txt` and `cursed_words.txt` in the folder you chose, then in
-its own folder, then in Steam's libraries. Under `cargo run`, its own folder is this repo's root folder.
+its own folder, then in Steam's libraries. If they are nowhere, it uses the copy that was
+built in. Under `cargo run`, its own folder is this repo's root folder.
+
+### After a game update
+
+Copy those three files from `TowersOfBabble_Data\StreamingAssets` in the game's folder over the ones in
+this repo's root folder, commit them and build again. The build packs them into the `.exe`. They are the
+work of the game's developer, not of this project.
 
 ### Build an `.exe` to share
 
 `powershell -ExecutionPolicy Bypass -File build-release.ps1`
 
 This makes `dist\tobcombos.exe`. Unlike a plain `cargo build --release`, it has the Visual C++ runtime
-built in, and leaves out your PC's folder names, which include your user name. Do not share the game's
-word files with it.
+built in, and leaves out your PC's folder names, which include your user name.
 
 ### Tests
 
 `cargo test --workspace`
 
-Many tests need the game's word files in this repo's root folder. They are in
-`TowersOfBabble_Data\StreamingAssets` in the game's folder. They belong to the game, so they are not
-included here, and Git ignores them.
-
-The letter recognition tests need pictures of the game, which are not included either. Without them,
+The letter recognition tests need pictures of the game, which are not included. Without them,
 those tests print `SKIPPED` and check nothing.
 
 ### The icon

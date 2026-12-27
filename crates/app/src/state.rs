@@ -241,8 +241,9 @@ pub mod tests {
     #[test]
     fn a_failed_load_can_be_retried() {
         let mut state = State::new();
-        state.finish_loading(Err(LoadFailure::NotFound));
-        assert_eq!(state.view(), View::Failed(&LoadFailure::NotFound));
+        let failure = LoadFailure::Unusable("bad file".to_owned());
+        state.finish_loading(Err(failure.clone()));
+        assert_eq!(state.view(), View::Failed(&failure));
         state.start_loading();
         assert_eq!(state.view(), View::Loading);
     }

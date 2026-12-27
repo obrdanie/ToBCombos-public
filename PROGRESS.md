@@ -532,3 +532,37 @@ real game, and other graphics cards.
   also still private.
 - Untested: Windows 10, HDR, display scaling other than 100%, a second screen, and other graphics
   cards.
+
+## Redesign of the window, 2026-12-27
+
+- **The look comes from the icon:** cream letter tiles on ink, with amber as the only accent. Coral is
+  only for things that need attention. Colours, type sizes and motion are in `theme.rs`, and the app's
+  own controls in `widgets.rs`.
+- **The hand is still a normal text field.** It draws nothing itself: `hand_field` draws tiles, cursor
+  and selection in its place. The letters of the word under the pointer are picked out.
+- **The filters are behind one button,** which counts those in use. From 760 points wide, the filters
+  and the word's stats are in a side panel instead.
+- **Always dark.** Before, the window followed the light or dark setting of Windows.
+- **Bahnschrift, from Windows' own fonts,** in two weights. Without it, egui's font is used.
+- **Motion stops if Windows is set to show no animations.** Nothing moves while the app is idle.
+- **Smallest window:** 360 x 480, was 360 x 420.
+
+| Release build | Result |
+|---|---|
+| Frame while typing, median | 1.9 ms |
+| Frame while scrolling, median | 0.2 ms |
+| Idle app, processor | 0.00 s over 10 s |
+| Private memory, words loaded | 195 MB |
+
+Not checked: the real game. `docs/demo.gif` still shows the old window.
+
+## Built-in words, 2026-12-27
+
+- **The app works without the game,** except for scanning. If no word files are found, it uses the copy
+  that was built in.
+- **The three word files are in the repo's root folder,** unchanged from the game, and are no longer
+  ignored by Git. This was the user's decision. `build.rs` packs `units.json` from 33 MB to about 3 MB.
+- **The player's own game files still come first,** because they are current. Newer files next to the
+  `.exe` also come before the built-in ones.
+- **After a game update,** copy the three files over the old ones and build again.
+- "Towers of Babble was not found" is gone, because it can no longer happen.

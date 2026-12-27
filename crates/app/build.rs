@@ -1,8 +1,22 @@
-//! Gives the `.exe` its icon and version number.
+//! Gives the `.exe` its icon and version number, and makes the word list small enough to build in.
+
+use std::path::Path;
+use std::{env, fs, io};
+
+use flate2::{Compression, write::ZlibEncoder};
+
+/// The game's own file, in the repo's root folder.
+const UNITS: &str = "../../units.json";
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={UNITS}");
+    if let Err(error) = pack_units() {
+        panic!("units.json, from the game's folder, could not be packed: {error}");
+    }
+
     println!("cargo:rerun-if-changed=icon/icon.ico");
-    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
+    if env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;
     }
     if let Err(error) = winresource::WindowsResource::new()
@@ -13,4 +27,13 @@ fn main() {
     {
         panic!("the icon could not be added: {error}");
     }
+}
+
+fn pack_units() -> io::Result<()> {
+    let folder = env::var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?;
+    let packed = fs::File::create(Path::new(&folder).join("units.json.zlib"))?;
+    let mut encoder = ZlibEncoder::new(packed, Compression::best());
+    io::copy(&mut fs::File::open(UNITS)?, &mut encoder)?;
+    encoder.finish()?;
+    Ok(())
 }
