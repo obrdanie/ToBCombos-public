@@ -157,8 +157,9 @@ relying on memory.** Installed toolchain: Rust 1.100.1, `x86_64-pc-windows-msvc`
   Do not push, merge or open a pull request unless asked.
 - **Privacy: this repo is meant to be public.** Never commit or push:
   - pictures of the game: screenshots, test pictures, crops or debug images. They show game
-    content and the player's name. `crates/vision/templates.png` (letter shapes) is the only
-    exception; ask the user before adding another, such as an app icon.
+    content and the player's name. The only pictures allowed are `crates/vision/templates.png`
+    (letter shapes), the app's own icon, and the README pictures in `docs/`, which show only
+    ToBCombos. The user asked for the last two. Ask before adding any other kind.
   - the game's files: `units.json`, `blacklist.txt` and `cursed_words.txt`.
   - personal details: real email addresses, names, or paths that contain a username. Commits use
     the user's GitHub no-reply address.
@@ -403,8 +404,9 @@ compare the app with your hand.
   left out.
 
 **Done when**
-- [ ] The release `.exe` runs from a folder outside the repo.
-- [ ] From there, a screenshot is saved next to the `.exe` and **Open folder** shows it.
-- [ ] First run works with no settings file, and shows a folder picker if the game is not found.
-- [ ] The full flow was tested once more with the release build.
-- [ ] `PROGRESS.md` lists the final accuracy, speed, file size and known problems.
+- [x] The release `.exe` runs from a folder outside the repo.
+- [x] From there, a screenshot is saved next to the `.exe` and **Open folder** shows it.
+- [x] First run works with no settings file, and shows a folder picker if the game is not found.
+- [ ] The full flow was tested once more with the release build. (Done with a stand-in for the
+      game. The real game is still to do.)
+- [x] `PROGRESS.md` lists the final accuracy, speed, file size and known problems.

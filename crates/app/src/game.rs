@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tob_capture::{Capturer, Event, GAME_PROCESS, RgbaImage, Status};
 
+use crate::files::write_problem;
+use crate::log;
 use crate::scan::{Hand, Problem, read_hand};
 
 /// The capture thread and what it last reported.
@@ -174,10 +176,14 @@ impl Shared {
         }
         match result {
             Ok(hand) => {
+                log::write(&format!("Scan: read {} letters.", hand.len()));
                 self.hand = Some(hand);
                 self.scan.has_read = true;
             }
-            Err(problem) => self.scan.problem = Some(problem),
+            Err(problem) => {
+                log::write(&format!("Scan: {}.", problem.text()));
+                self.scan.problem = Some(problem);
+            }
         }
     }
 }
@@ -229,7 +235,11 @@ fn receive(shared: &Mutex<Shared>, event: Event) {
             if saving {
                 let result = save(&folder, &image)
                     .map(|name| format!("Saved {name} in the captures folder."))
-                    .map_err(|e| format!("No screenshot saved: {e}"));
+                    .map_err(|e| format!("No screenshot saved: {}", write_problem(&e)));
+                match &result {
+                    Ok(message) => log::write(message),
+                    Err(message) => log::write(message),
+                }
                 let mut shared = lock(shared);
                 shared.saving = false;
                 shared.save_result = Some(result);

@@ -2,7 +2,7 @@
 
 use tob_core::{LetterCounts, Word, WordList};
 
-use crate::loader::LoadResult;
+use crate::loader::{LoadFailure, LoadResult};
 use crate::query::{Query, Results};
 use crate::scan::Letter;
 
@@ -11,7 +11,7 @@ pub const UNSURE: char = '?';
 
 enum Data {
     Loading,
-    Failed(String),
+    Failed(LoadFailure),
     Ready(WordList),
 }
 
@@ -19,7 +19,7 @@ enum Data {
 #[derive(Debug, PartialEq)]
 pub enum View<'a> {
     Loading,
-    Failed(&'a str),
+    Failed(&'a LoadFailure),
     /// No letters have been entered.
     NoLetters,
     /// The letters spell nothing.
@@ -105,7 +105,7 @@ impl State {
     pub fn finish_loading(&mut self, result: LoadResult) {
         self.data = match result {
             Ok(list) => Data::Ready(list),
-            Err(message) => Data::Failed(message),
+            Err(failure) => Data::Failed(failure),
         };
         self.refresh();
     }
@@ -130,7 +130,7 @@ impl State {
     pub fn view(&self) -> View<'_> {
         match &self.data {
             Data::Loading => View::Loading,
-            Data::Failed(message) => View::Failed(message),
+            Data::Failed(failure) => View::Failed(failure),
             Data::Ready(_) if self.letter_count() == 0 => View::NoLetters,
             Data::Ready(_) if self.results.spellable == 0 => View::NoWords,
             Data::Ready(_) if self.results.shown == 0 => View::AllFiltered,
@@ -241,8 +241,8 @@ pub mod tests {
     #[test]
     fn a_failed_load_can_be_retried() {
         let mut state = State::new();
-        state.finish_loading(Err("no file".to_owned()));
-        assert_eq!(state.view(), View::Failed("no file"));
+        state.finish_loading(Err(LoadFailure::NotFound));
+        assert_eq!(state.view(), View::Failed(&LoadFailure::NotFound));
         state.start_loading();
         assert_eq!(state.view(), View::Loading);
     }
