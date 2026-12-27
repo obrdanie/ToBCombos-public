@@ -384,14 +384,16 @@ compare the app with your hand.
 **Goal:** something you can double-click and forget about.
 
 **Build**
+- Everything is portable: settings, captures and word files are next to the `.exe`, never in
+  AppData. (Done in `files.rs`.)
 - Saved settings: filters, sort, always on top, hotkey, window position and data folder.
   A damaged settings file falls back to defaults.
-- Find the word data in this order: chosen folder, then Steam's library folders, then the
-  repo copies during development. Reading the game's own files picks up its word updates.
+- Find the word data in this order: chosen folder, then next to the `.exe` (the repo's
+  root folder under `cargo run`), then Steam's library folders. Reading the game's own files picks up its word updates.
 - If the word files change format, explain the problem instead of crashing.
 - A log file with a size limit. No screenshots unless the user saves one.
-- Release builds save screenshots in a `captures` folder next to the `.exe`, found at run time.
-  Development builds keep using the repo's `captures/`. If the folder cannot be written to, as in
+- Screenshots are saved in a `captures` folder next to the `.exe`, found at run time. `cargo run`
+  keeps using the repo's `captures/`. If the folder cannot be written to, as in
   Program Files, say so and suggest moving the app.
 - An **Open folder** button beside **Save screenshot**.
 - An app icon, a version number, and no console window in release builds.

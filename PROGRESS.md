@@ -255,8 +255,6 @@ Tested first with a stand-in window, then with the real game between waves.
 
 - Windows 11 rounds the corners of a window that is not maximized, so the outermost corner
   pixels of a picture are black. The rack is not near them.
-- The screenshot folder is this repo's path, fixed when the app is built. Phase 6 moves it next to
-  the `.exe` for release builds.
 - HDR displays were not tested. Colours could look washed out there.
 - Only 100% display scaling was tested, which is what this PC uses. Other scales are handled in
   code but unproven.
@@ -389,7 +387,7 @@ recorded.
   each of the two likeliest letters.
 - **Editing cancels a scan in progress.** A failed scan keeps the last letters, marked "(old)".
 - **The scan key is F8 until changed.** **Change key** sets another, saved in
-  `%APPDATA%\ToBCombos\settings.json` (`settings.rs`). Keys used for typing need Ctrl or Alt, because the chosen key stops working in other programs.
+  `settings.json` next to the `.exe` (`settings.rs`, `files.rs`). Keys used for typing need Ctrl or Alt, because the chosen key stops working in other programs.
 - **Repeated capture is gone from `tob-capture` too** (removed in the cleanup below).
 
 ### Measured
@@ -467,5 +465,9 @@ real game, and other graphics cards.
 
 ### For Phase 6
 
+- All files are already next to the `.exe`, or in the repo's root folder under `cargo run`
+  (`files.rs`).
+- `build-release.ps1` makes the `.exe` to share, with the Visual C++ runtime built in and this PC's
+  folder names left out. It checks for both and stops if either comes back.
 - The scan key is already saved. Add the other settings to `Settings` in `settings.rs`, and load and
   save it in one place, because `Hotkey` now writes the whole file.

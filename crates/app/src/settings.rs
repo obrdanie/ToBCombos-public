@@ -1,6 +1,6 @@
 //! Choices that are kept between runs, in a small JSON file.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
@@ -13,12 +13,6 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Where the file belongs, or `None` if Windows does not say.
-    pub fn file() -> Option<PathBuf> {
-        let folder = std::env::var_os("APPDATA")?;
-        Some(Path::new(&folder).join("ToBCombos").join("settings.json"))
-    }
-
     /// A missing or damaged file gives the defaults.
     pub fn load(file: &Path) -> Self {
         let text = fs::read(file).unwrap_or_default();
