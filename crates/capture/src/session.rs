@@ -1,7 +1,7 @@
-//! One run of Windows Graphics Capture on one window.
+//! One run of Windows Graphics Capture on one window. It stops after one picture.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use image::RgbaImage;
 use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
@@ -14,36 +14,25 @@ use windows_capture::settings::{
 
 use crate::window::{GameWindow, use_real_pixels};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// Stops after one picture.
-    Single,
-    /// Keeps going, with at least this long between pictures.
-    Continuous(Duration),
-}
-
-/// Holds the newest picture. An older one that was never collected is dropped.
+/// Holds the picture until it is collected.
 type Slot = Arc<Mutex<Option<RgbaImage>>>;
 
 pub struct Session {
     pub window: GameWindow,
-    pub kind: Kind,
     pub started: Instant,
     slot: Slot,
     control: CaptureControl<Handler, String>,
 }
 
 impl Session {
-    /// `on_picture` runs on the capture thread each time there is a new picture to take.
+    /// `on_picture` runs on the capture thread once there is a picture to take.
     pub fn start(
         window: GameWindow,
-        kind: Kind,
         on_picture: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
         let slot = Slot::default();
         let flags = Flags {
             window: SendWindow(window.target()),
-            kind,
             slot: slot.clone(),
             on_picture: Box::new(on_picture),
         };
@@ -56,21 +45,12 @@ impl Session {
             Ok(true) => DrawBorderSettings::WithoutBorder,
             _ => DrawBorderSettings::Default,
         };
-        let interval = match (
-            kind,
-            GraphicsCaptureApi::is_minimum_update_interval_supported(),
-        ) {
-            (Kind::Continuous(interval), Ok(true)) => {
-                MinimumUpdateIntervalSettings::Custom(interval)
-            }
-            _ => MinimumUpdateIntervalSettings::Default,
-        };
         let control = Handler::start_free_threaded(Settings::new(
             window.target(),
             cursor,
             border,
             SecondaryWindowSettings::Default,
-            interval,
+            MinimumUpdateIntervalSettings::Default,
             DirtyRegionSettings::Default,
             ColorFormat::Rgba8,
             flags,
@@ -78,7 +58,6 @@ impl Session {
         .map_err(|e| e.to_string())?;
         Ok(Self {
             window,
-            kind,
             started: Instant::now(),
             slot,
             control,
@@ -92,7 +71,7 @@ impl Session {
             .take()
     }
 
-    /// Whether capturing ended by itself: a finished single capture, a closed window or an error.
+    /// Whether capturing ended by itself: it has its picture, a closed window or an error.
     pub fn is_finished(&self) -> bool {
         self.control.is_finished()
     }
@@ -108,27 +87,20 @@ struct SendWindow(windows_capture::window::Window);
 
 struct Flags {
     window: SendWindow,
-    kind: Kind,
     slot: Slot,
     on_picture: Box<dyn Fn() + Send>,
 }
 
-struct Handler {
-    flags: Flags,
-    last: Option<Instant>,
-}
+struct Handler(Flags);
 
 impl GraphicsCaptureApiHandler for Handler {
     type Flags = Flags;
     type Error = String;
 
     fn new(context: Context<Flags>) -> Result<Self, String> {
-        // Runs on the capture thread, which also measures the window for each frame.
+        // Runs on the capture thread, which also measures the window.
         use_real_pixels();
-        Ok(Self {
-            flags: context.flags,
-            last: None,
-        })
+        Ok(Self(context.flags))
     }
 
     fn on_frame_arrived(
@@ -136,14 +108,7 @@ impl GraphicsCaptureApiHandler for Handler {
         frame: &mut Frame,
         control: InternalCaptureControl,
     ) -> Result<(), String> {
-        // Windows normally spaces frames out itself. This covers versions that cannot, and
-        // leaves some slack so a frame that is slightly early is not lost.
-        if let (Kind::Continuous(interval), Some(last)) = (self.flags.kind, self.last)
-            && last.elapsed() < interval.mul_f32(0.8)
-        {
-            return Ok(());
-        }
-        let window = GameWindow::from_target(self.flags.window.0);
+        let window = GameWindow::from_target(self.0.window.0);
         let Some(area) = window.picture_area(frame.width(), frame.height()) else {
             return Ok(());
         };
@@ -160,16 +125,9 @@ impl GraphicsCaptureApiHandler for Handler {
         let picture = RgbaImage::from_raw(width, height, pixels)
             .ok_or("the captured picture has the wrong size")?;
 
-        self.last = Some(Instant::now());
-        *self
-            .flags
-            .slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(picture);
-        if self.flags.kind == Kind::Single {
-            control.stop();
-        }
-        (self.flags.on_picture)();
+        *self.0.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(picture);
+        control.stop();
+        (self.0.on_picture)();
         Ok(())
     }
 }

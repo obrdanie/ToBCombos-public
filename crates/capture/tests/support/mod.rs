@@ -2,12 +2,13 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::channel;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, HDC, InvalidateRect,
-    PAINTSTRUCT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS,
+    DeleteObject, EndPaint, FillRect, HDC, InvalidateRect, PAINTSTRUCT, SetDIBitsToDevice,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -29,6 +30,61 @@ const EDGE: [u8; 3] = [255, 0, 255];
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
 static ANIMATED: AtomicBool = AtomicBool::new(false);
+/// Shown instead of the squares, if there is one.
+static PICTURE: Mutex<Option<Picture>> = Mutex::new(None);
+
+struct Picture {
+    width: i32,
+    height: i32,
+    /// Blue, green, red and an unused byte for each pixel.
+    pixels: Vec<u8>,
+}
+
+/// Shows a picture, given as RGBA, in a window opened with [`open`].
+#[allow(dead_code)]
+pub fn show_picture(hwnd: isize, width: u32, height: u32, rgba: &[u8]) {
+    let swap = |pixel: &[u8; 4]| [pixel[2], pixel[1], pixel[0], 0];
+    *PICTURE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Picture {
+        width: width as i32,
+        height: height as i32,
+        pixels: rgba.as_chunks::<4>().0.iter().flat_map(swap).collect(),
+    });
+    let _ = unsafe { InvalidateRect(Some(HWND(hwnd as *mut _)), None, false) };
+}
+
+fn draw_picture(canvas: HDC, picture: &Picture) {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: picture.width,
+            // Negative means the first row is at the top.
+            biHeight: -picture.height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (width, height) = (picture.width as u32, picture.height as u32);
+    let pixels = picture.pixels.as_ptr().cast();
+    unsafe {
+        SetDIBitsToDevice(
+            canvas,
+            0,
+            0,
+            width,
+            height,
+            0,
+            0,
+            0,
+            height,
+            pixels,
+            &info,
+            DIB_RGB_COLORS,
+        )
+    };
+}
 
 /// The colour the window shows at a position. Every row and column of squares is different.
 pub fn color_at(x: i32, y: i32, width: i32, height: i32) -> [u8; 3] {
@@ -159,6 +215,9 @@ fn draw(canvas: HDC, width: i32, height: i32, dirty: RECT) {
         FillRect(canvas, &rect, brush);
         let _ = DeleteObject(brush.into());
     };
+    if let Some(picture) = &*PICTURE.lock().unwrap_or_else(PoisonError::into_inner) {
+        return draw_picture(canvas, picture);
+    }
     for row in dirty.top / SQUARE..=(dirty.bottom - 1) / SQUARE {
         for column in dirty.left / SQUARE..=(dirty.right - 1) / SQUARE {
             let (x, y) = (column * SQUARE, row * SQUARE);

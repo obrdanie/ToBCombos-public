@@ -75,7 +75,7 @@ impl Layout {
             panel: [0.0; 3],
         };
 
-        // The strips above, between and below the slot rows are always plain panel.
+        // The strips above and below the slot rows are always plain panel.
         let strips: Vec<Colour> = [1241.0, 1430.0]
             .into_iter()
             .flat_map(|y| (0..60).map(move |i| (700.0 + i as f32 * 25.0, y)))

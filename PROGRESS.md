@@ -7,7 +7,7 @@
 | 2b. First look at the game screen | Done, 2026-12-26 | `phase-2b-first-look` |
 | 3. Capture the game window | Done, 2026-12-26 | `phase-3-capture` |
 | 4. Read the letters | Done, 2026-12-26; labels not yet confirmed by the user | `phase-4-read-letters` |
-| 5. Scanning and live updates | Next | |
+| 5. Scan with one press | Done, 2026-12-26; confirmed by the user | `phase-5-live-scanning` |
 
 ## Phase 1: Word finder
 
@@ -179,7 +179,7 @@ three G's in one image were amber, but this is a guess.
 - **Phase 4:** find the slot grid by colour, read the typed word separately, use the tile
   values as a cross-check, and collect the letters and situations not yet seen.
 - **Phase 5:** the hand is the rack plus the typed word.
-- **Phases 3, 5 and 6:** an Auto / Manual switch, requested by the user. Manual is the default:
+- **Phases 3, 5 and 6:** an Auto / Manual switch, requested by the user (Auto was removed in Phase 5). Manual is the default:
   the app reads the game only when **Scan** or the hotkey is pressed.
 
 ## Phase 3: Capture the game window
@@ -342,7 +342,7 @@ The labels were compared with the tiles by Claude. **The user has not confirmed 
 
 **Read these numbers with care:** the held-out pictures did not go into the examples, but the
 method was adjusted while looking at them. All letters come from one font, so tiles are much
-alike. The 20 hands compared in Phase 5 will be the first truly fresh test.
+alike. The first fresh test was the user's check of real hands in Phase 5, which has no figures.
 
 ### Checks
 
@@ -364,3 +364,108 @@ Save these with **Save screenshot** and add them to the fixtures:
 - Tiles are missed or unknown while they move, for example in the middle of typing. Two matching
   reads are needed, as planned.
 - `NoRack` means "keep the last results".
+
+## Phase 5: Scan with one press
+
+### Changed after the first version
+
+The first version (commit `11b93c1`) also had an Auto mode, which took about two pictures a second.
+The user tried it and found its graphics card use too high, so on 2026-12-26 it was removed, along
+with **Live preview**, the only other thing that captured repeatedly. The size of that use was not
+recorded.
+
+### Built
+
+- **Scan** and a scan key. Each press takes one screenshot, reads it and lists the words.
+- `scan.rs` turns a screenshot into a hand, or a reason why there is none. `game.rs` does this on the
+  capture thread. `hotkey.rs` registers the scan key with `global-hotkey` 0.11.0.
+- `live.rs` tests the whole path from a window to letters.
+
+### Decisions
+
+- **One screenshot, not two that must match.** This is lightest on the graphics card. A scan while
+  tiles are moving can miss some, so scan when they are still.
+- **Uncertain letters appear as a highlighted `?`,** which the search ignores, with a button for
+  each of the two likeliest letters.
+- **Editing cancels a scan in progress.** A failed scan keeps the last letters, marked "(old)".
+- **The scan key is F8 until changed.** **Change key** sets another, saved in
+  `%APPDATA%\ToBCombos\settings.json` (`settings.rs`). Keys used for typing need Ctrl or Alt, because the chosen key stops working in other programs.
+- **Repeated capture is gone from `tob-capture` too** (removed in the cleanup below).
+
+### Measured
+
+| | Result |
+|---|---|
+| Scan, with the stand-in (debug build, 4 scans that read a picture) | 0.42 to 0.73 s |
+| Idle app, graphics card (release build, 15 s) | 0.00% in every sample |
+| Idle app, processor | 0.06 s over the 15 s |
+
+Graphics card use during a scan of the real game was not measured, but the user is fine with it.
+
+### Checks
+
+- `cargo fmt --check`, clippy with `-D warnings`, and all ordinary tests pass.
+- The live test passes: `cargo test -p tob-app live -- --ignored --nocapture`. It also confirms that
+  nothing is captured before a scan and that capturing stops after it.
+- The release app starts, and Windows reports F8 as taken while it runs.
+
+### Confirmed by the user, 2026-12-26
+
+The user reported that these are fine. No figures were given.
+
+- The comparison of 20 real hands with the game.
+- Graphics card use during a scan.
+- F8 as the scan key: no conflict with the game.
+- Scanning with the hotkey while the game has the keyboard focus.
+- Results within about 1.5 seconds.
+- Scanning after ToBCombos has been minimized and restored.
+
+If a letter is ever wrong, use **Save screenshot** before the hand changes.
+
+### Known problems
+
+- Windows does not let F12 be used as a scan key on its own.
+
+### Cleanup, 2026-12-26
+
+Leftovers of Auto mode were removed and the rest was checked for bugs.
+
+- **Removed:** `Capturer::set_continuous` with its retry, resize and interval handling, the
+  `requested` flag on pictures, `Reading::is_certain` and `Problem::NoPicture`. The notes under
+  Phases 3 and 4 that mention them describe the older version.
+- **Fixed:** a picture that arrived just as its capture ended was reported as a failure.
+- **Fixed:** **Save screenshot** stayed disabled if the capture thread could not start.
+- **Fixed:** pressing the scan key during a scan could take a second picture that was never read.
+- **Fixed:** picking a letter for a `?` did not cancel a scan in progress, so the scan could undo it.
+- **Faster search:** each word has a bit per letter it uses, kept in a separate small list. Most
+  words are ruled out by that alone.
+
+| Release build, 5 runs | Before | After |
+|---|---|---|
+| Search, `retains` | 2.2 to 2.6 ms | 0.12 to 0.21 ms |
+| Search, `a` to `q` | 2.7 to 4.9 ms | 0.41 to 0.86 ms |
+| Search, 35 letters | 2.5 to 4.1 ms | 3.0 to 5.2 ms |
+| Frame while typing, median | 3.7 to 4.6 ms | 1.3 to 2.3 ms |
+
+Loading and reading a picture take about as long as before. All tests passed, including the ones
+that open windows. With the real game, only the "minimized" answer was checked.
+
+### OpenGL instead of wgpu, 2026-12-26
+
+`eframe` now draws with `glow` (OpenGL) instead of its default, `wgpu`. The user agreed to this to
+make the app lighter. The features are listed in `crates/app/Cargo.toml`; `clipboard` is needed for
+pasting.
+
+| Release build, idle | wgpu | OpenGL |
+|---|---|---|
+| Private memory | 505 MB | 192 MB |
+| `.exe` size | 15.1 MB | 8.4 MB |
+
+Checked in the real window: it looks the same as the old build, Ctrl+V pastes, the list scrolls, the
+level rules list opens, and F8 scans a stand-in window while ToBCombos is minimized. Not checked: the
+real game, and other graphics cards.
+
+### For Phase 6
+
+- The scan key is already saved. Add the other settings to `Settings` in `settings.rs`, and load and
+  save it in one place, because `Hotkey` now writes the whole file.

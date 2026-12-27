@@ -78,6 +78,9 @@ pub struct Word {
 #[derive(Debug, Clone)]
 pub struct WordList {
     words: Vec<Word>,
+    /// [`LetterCounts::used`] for each word. Kept apart because most words are ruled out by
+    /// this alone, and reading a small list is much faster than reading every `Word`.
+    used: Vec<u32>,
 }
 
 impl WordList {
@@ -110,7 +113,8 @@ impl WordList {
                 .cmp(&key(b))
                 .then_with(|| a.unit.word.cmp(&b.unit.word))
         });
-        Ok(Self { words })
+        let used = words.iter().map(|word| word.letters.used()).collect();
+        Ok(Self { words, used })
     }
 
     /// All playable words, in the default order.
@@ -127,10 +131,13 @@ impl WordList {
     /// Like [`Self::solve`], but lazy, and with each word's position in [`Self::words`].
     pub fn matches(&self, hand: &str) -> impl Iterator<Item = (usize, &Word)> {
         let hand = LetterCounts::new(hand);
-        self.words
+        let missing = !hand.used();
+        self.used
             .iter()
+            .zip(&self.words)
             .enumerate()
-            .filter(move |(_, word)| word.letters.fits_in(&hand))
+            .filter(move |(_, (used, word))| *used & missing == 0 && word.letters.fits_in(&hand))
+            .map(|(index, (_, word))| (index, word))
     }
 }
 

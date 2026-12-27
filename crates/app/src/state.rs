@@ -4,6 +4,10 @@ use tob_core::{LetterCounts, Word, WordList};
 
 use crate::loader::LoadResult;
 use crate::query::{Query, Results};
+use crate::scan::Letter;
+
+/// Stands for a letter that was not read for certain. Searches ignore it.
+pub const UNSURE: char = '?';
 
 enum Data {
     Loading,
@@ -33,6 +37,8 @@ pub struct State {
     answered: Option<Query>,
     results: Results,
     selected: Option<usize>,
+    /// The likely letters for each [`UNSURE`] in the hand, in order.
+    unsure: Vec<Vec<char>>,
 }
 
 impl State {
@@ -43,6 +49,49 @@ impl State {
             answered: None,
             results: Results::default(),
             selected: None,
+            unsure: Vec::new(),
+        }
+    }
+
+    /// Shows letters read from the game.
+    pub fn set_hand(&mut self, hand: &[Letter]) {
+        self.unsure.clear();
+        self.query.hand.clear();
+        for letter in hand {
+            match letter {
+                Letter::Sure(letter) => self.query.hand.push(*letter),
+                Letter::Unsure(guesses) => {
+                    self.query.hand.push(UNSURE);
+                    self.unsure.push(guesses.clone());
+                }
+            }
+        }
+    }
+
+    /// Call after the user edits the hand.
+    pub fn hand_edited(&mut self) {
+        // Once one is gone, it is not known which guesses belong to the others.
+        if self.query.hand.matches(UNSURE).count() != self.unsure.len() {
+            self.unsure.clear();
+        }
+    }
+
+    /// The likely letters for each uncertain one, in order.
+    pub fn unsure(&self) -> &[Vec<char>] {
+        &self.unsure
+    }
+
+    /// Replaces one uncertain letter, counted from 0.
+    pub fn settle(&mut self, index: usize, letter: char) {
+        let place = self.query.hand.match_indices(UNSURE).nth(index);
+        if let Some((at, mark)) = place
+            && index < self.unsure.len()
+        {
+            let end = at + mark.len();
+            self.query
+                .hand
+                .replace_range(at..end, letter.encode_utf8(&mut [0; 4]));
+            self.unsure.remove(index);
         }
     }
 
@@ -151,6 +200,42 @@ pub mod tests {
         state.finish_loading(Ok(LIST.clone()));
         assert_eq!(state.view(), View::Results);
         assert_eq!(state.results().shown, 283);
+    }
+
+    #[test]
+    fn uncertain_letters_count_only_once_settled() {
+        let mut state = ready("");
+        let unsure = |guesses: &str| Letter::Unsure(guesses.chars().collect());
+        state.set_hand(&[
+            Letter::Sure('C'),
+            unsure("AO"),
+            Letter::Sure('T'),
+            unsure("SZ"),
+        ]);
+        state.refresh();
+        assert_eq!(state.query.hand, "C?T?");
+        assert_eq!(state.letter_count(), 2);
+
+        state.settle(1, 'S');
+        assert_eq!(state.query.hand, "C?TS");
+        assert_eq!(state.unsure(), [vec!['A', 'O']]);
+        state.settle(0, 'A');
+        assert_eq!(state.query.hand, "CATS");
+        assert!(state.unsure().is_empty());
+        state.settle(0, 'X');
+        assert_eq!(state.query.hand, "CATS");
+    }
+
+    #[test]
+    fn typing_over_an_uncertain_letter_drops_the_guesses() {
+        let mut state = ready("");
+        state.set_hand(&[Letter::Sure('C'), Letter::Unsure(vec!['O', 'Q'])]);
+        state.query.hand.push('T');
+        state.hand_edited();
+        assert_eq!(state.unsure().len(), 1);
+        state.query.hand = "COT".to_owned();
+        state.hand_edited();
+        assert!(state.unsure().is_empty());
     }
 
     #[test]

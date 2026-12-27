@@ -18,6 +18,12 @@ impl LetterCounts {
         self.0.iter().zip(&hand.0).all(|(need, have)| need <= have)
     }
 
+    /// Which letters appear at all, as one bit each, starting with A in the lowest.
+    pub(crate) fn used(&self) -> u32 {
+        let bits = self.0.iter().enumerate();
+        bits.fold(0, |used, (i, &count)| used | (u32::from(count > 0) << i))
+    }
+
     /// How many letters there are in total.
     pub fn total(&self) -> usize {
         self.0.iter().map(|&count| usize::from(count)).sum()
@@ -48,6 +54,13 @@ mod tests {
         assert!(LetterCounts::new("cab").fits_in(&hand));
         assert!(!LetterCounts::new("abba").fits_in(&hand));
         assert!(!LetterCounts::new("cad").fits_in(&hand));
+    }
+
+    #[test]
+    fn used_letters_are_bits() {
+        assert_eq!(LetterCounts::new("caa").used(), 0b101);
+        assert_eq!(LetterCounts::new("z").used(), 1 << 25);
+        assert_eq!(LetterCounts::default().used(), 0);
     }
 
     #[test]

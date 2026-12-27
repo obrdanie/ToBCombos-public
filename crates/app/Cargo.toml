@@ -10,7 +10,29 @@ name = "tobcombos"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.38.1"
+# Drawn with OpenGL (glow). The default, wgpu, takes twice the memory and doubles the program size.
+eframe = { version = "0.38.1", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "system_fonts",
+] }
+global-hotkey = "0.11.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 tob-capture = { path = "../capture" }
 tob-core = { path = "../core" }
+tob-vision = { path = "../vision" }
+
+# For the live test, which opens a window in place of the game.
+[dev-dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+]

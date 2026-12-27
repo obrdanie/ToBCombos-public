@@ -7,19 +7,15 @@ use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 
-use crate::session::{Kind, Session};
+use crate::session::Session;
 use crate::window::{GameWindow, use_real_pixels};
 
 /// How often to check whether the game was closed, minimized or restored.
 const CHECK_EVERY: Duration = Duration::from_millis(250);
 /// How often to look for the game while it is not running. This looks at every open window.
 const SEARCH_EVERY: Duration = Duration::from_secs(1);
-/// How long a capture may take to give its first picture.
-const FIRST_PICTURE_LIMIT: Duration = Duration::from_secs(2);
-/// How long the pictures may have a different size from the window before starting again.
-const WRONG_SIZE_LIMIT: Duration = Duration::from_secs(1);
-/// How long to wait after a failure before trying again.
-const RETRY_AFTER: Duration = Duration::from_secs(2);
+/// How long a capture may take to give its picture.
+const PICTURE_LIMIT: Duration = Duration::from_secs(2);
 
 /// What the game window is doing, as far as capturing goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,19 +35,14 @@ pub enum Status {
 pub enum Event {
     /// Sent once at the start and then whenever the status changes.
     Status(Status),
-    /// A new picture of the game, without its title bar and borders.
-    Picture {
-        image: RgbaImage,
-        /// Whether this answers [`Capturer::capture_once`].
-        requested: bool,
-    },
+    /// The picture asked for with [`Capturer::capture_once`], without title bar and borders.
+    Picture(RgbaImage),
     /// [`Capturer::capture_once`] gave no picture, because of this status.
     RequestFailed(Status),
 }
 
 enum Message {
     CaptureOnce,
-    Continuous(Option<Duration>),
     PictureReady,
     Quit,
 }
@@ -79,12 +70,9 @@ impl Capturer {
                     window: None,
                     next_search: Instant::now(),
                     session: None,
-                    single: false,
-                    continuous: None,
+                    wanted: false,
                     status: None,
                     failure: None,
-                    picture_size: None,
-                    wrong_size_since: None,
                 }
                 .run(&receiver);
             })?;
@@ -94,15 +82,10 @@ impl Capturer {
         })
     }
 
-    /// Takes one picture. Answered by [`Event::Picture`] or [`Event::RequestFailed`].
+    /// Takes one picture. Answered by [`Event::Picture`] or [`Event::RequestFailed`]. Asking
+    /// again before the answer does not take a second one.
     pub fn capture_once(&self) {
         self.send(Message::CaptureOnce);
-    }
-
-    /// Captures repeatedly, with at least `interval` between pictures, until `None` is given.
-    /// Windows only sends a picture when the window has changed.
-    pub fn set_continuous(&self, interval: Option<Duration>) {
-        self.send(Message::Continuous(interval));
     }
 
     fn send(&self, message: Message) {
@@ -126,17 +109,14 @@ struct Worker {
     on_event: Box<dyn FnMut(Event)>,
     window: Option<GameWindow>,
     next_search: Instant,
+    /// Only while a picture is wanted.
     session: Option<Session>,
-    /// A single picture was asked for and has not been delivered.
-    single: bool,
-    continuous: Option<Duration>,
+    /// A picture was asked for and has not been delivered.
+    wanted: bool,
     /// The last status sent.
     status: Option<Status>,
-    /// The last failure and when it happened, until something works again.
-    failure: Option<(String, Instant)>,
-    /// Size of the last picture in this session.
-    picture_size: Option<(u32, u32)>,
-    wrong_size_since: Option<Instant>,
+    /// Why the last capture failed, until the next one or until the window goes away.
+    failure: Option<String>,
 }
 
 impl Worker {
@@ -145,14 +125,10 @@ impl Worker {
             self.update();
             match messages.recv_timeout(CHECK_EVERY) {
                 Ok(Message::CaptureOnce) => {
-                    self.single = true;
+                    self.wanted = true;
                     self.failure = None;
                     // Do not make the user wait for the next search.
                     self.next_search = Instant::now();
-                }
-                Ok(Message::Continuous(interval)) => {
-                    self.continuous = interval;
-                    self.failure = None;
                 }
                 Ok(Message::PictureReady) => self.deliver(),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -162,7 +138,7 @@ impl Worker {
         self.stop_session();
     }
 
-    /// Starts, stops or restarts capturing to match the window and what was asked for.
+    /// Starts, checks or ends a capture to match the window and what was asked for.
     fn update(&mut self) {
         let Some(window) = self.find_window() else {
             return self.unavailable(Status::NotRunning);
@@ -171,35 +147,16 @@ impl Worker {
             return self.unavailable(Status::Minimized);
         }
 
-        self.check_session();
-        // A failed single capture is reported, not retried. Continuous capture tries again.
-        if self.single
-            && let Some((reason, _)) = &self.failure
-        {
-            let status = Status::Failed(reason.clone());
-            self.fail_request(status);
-        }
-        let wanted = if self.single {
-            Some(Kind::Single)
-        } else {
-            self.continuous.map(Kind::Continuous)
-        };
-        let current = self.session.as_ref().map(|s| (s.window, s.kind));
-        if current != wanted.map(|kind| (window, kind)) {
+        if self.session.as_ref().is_some_and(|s| s.window != window) {
             self.stop_session();
-            let may_start = match &self.failure {
-                Some((_, when)) => when.elapsed() >= RETRY_AFTER,
-                None => true,
-            };
-            if let Some(kind) = wanted
-                && may_start
-            {
-                self.start_session(window, kind);
-            }
+        }
+        self.check_session();
+        if self.wanted && self.session.is_none() {
+            self.start_session(window);
         }
 
         self.set_status(match &self.failure {
-            Some((reason, _)) => Status::Failed(reason.clone()),
+            Some(reason) => Status::Failed(reason.clone()),
             None if self.session.is_some() => Status::Capturing,
             None => Status::Ready,
         });
@@ -218,19 +175,17 @@ impl Worker {
     fn unavailable(&mut self, status: Status) {
         self.stop_session();
         self.failure = None;
-        if self.single {
+        if self.wanted {
             self.fail_request(status.clone());
         }
         self.set_status(status);
     }
 
-    fn start_session(&mut self, window: GameWindow, kind: Kind) {
+    fn start_session(&mut self, window: GameWindow) {
         let messages = self.messages.clone();
-        let started = Session::start(window, kind, move || {
+        let started = Session::start(window, move || {
             let _ = messages.send(Message::PictureReady);
         });
-        self.picture_size = None;
-        self.wrong_size_since = None;
         match started {
             Ok(session) => self.session = Some(session),
             Err(reason) => self.fail(reason),
@@ -244,57 +199,39 @@ impl Worker {
         }
     }
 
-    /// Ends a session that stopped, gives no picture or missed a change of window size.
+    /// Ends a session that stopped or that gives no picture.
     fn check_session(&mut self) {
-        // A picture may have arrived just before the session ended.
-        self.deliver();
         let Some(session) = &self.session else { return };
-        if session.is_finished() {
-            let result = self.session.take().map(Session::stop);
-            match result {
-                Some(Err(reason)) => self.fail(reason),
-                _ => self.fail("Windows stopped the capture".to_owned()),
-            }
-        } else if self.picture_size.is_none() {
-            if session.started.elapsed() > FIRST_PICTURE_LIMIT {
-                self.stop_session();
-                self.fail("Windows gave no picture of the game".to_owned());
-            }
-        } else if self.picture_size == session.window.picture_size() {
-            self.wrong_size_since = None;
-        } else if self
-            .wrong_size_since
-            .get_or_insert_with(Instant::now)
-            .elapsed()
-            > WRONG_SIZE_LIMIT
-        {
-            // The library skips the first frame after a resize. If the window then stays still,
-            // no other frame comes, but a new session always starts with one.
+        // Asked before looking for the picture, which may arrive just before the session ends.
+        let is_finished = session.is_finished();
+        let is_late = session.started.elapsed() > PICTURE_LIMIT;
+        self.deliver();
+        // Delivering ends the session, so one that is still here gave nothing.
+        if is_finished && let Some(session) = self.session.take() {
+            let reason = session.stop().err();
+            self.fail(reason.unwrap_or_else(|| "Windows stopped the capture".to_owned()));
+        } else if is_late && self.session.is_some() {
             self.stop_session();
+            self.fail("Windows gave no picture of the game".to_owned());
         }
     }
 
     fn deliver(&mut self) {
-        let Some(session) = &self.session else { return };
-        let Some(image) = session.take_picture() else {
-            return;
-        };
-        let requested = session.kind == Kind::Single;
-        self.picture_size = Some(image.dimensions());
-        self.failure = None;
-        if requested {
-            self.single = false;
-            self.stop_session();
-        }
-        (self.on_event)(Event::Picture { image, requested });
+        let picture = self.session.as_ref().and_then(Session::take_picture);
+        let Some(picture) = picture else { return };
+        self.wanted = false;
+        self.stop_session();
+        (self.on_event)(Event::Picture(picture));
     }
 
+    /// Gives up on the picture. The user can ask again.
     fn fail(&mut self, reason: String) {
-        self.failure = Some((reason, Instant::now()));
+        self.failure = Some(reason.clone());
+        self.fail_request(Status::Failed(reason));
     }
 
     fn fail_request(&mut self, status: Status) {
-        self.single = false;
+        self.wanted = false;
         (self.on_event)(Event::RequestFailed(status));
     }
 

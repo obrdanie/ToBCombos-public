@@ -1,36 +1,41 @@
-//! Connects the game capture thread to the app. No drawing code.
+//! Connects the game capture thread to the app and reads the letters. No drawing code.
+//!
+//! The game is only captured when the user asks, and each request takes a single picture.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
-use eframe::egui::{self, ColorImage};
 use tob_capture::{Capturer, Event, GAME_PROCESS, RgbaImage, Status};
 
-const LIVE_INTERVAL: Duration = Duration::from_millis(500);
-/// Largest size of the preview picture. Shrinking it first keeps the GUI thread free.
-const PREVIEW_SIZE: (u32, u32) = (960, 320);
+use crate::scan::{Hand, Problem, read_hand};
 
 /// The capture thread and what it last reported.
 pub struct Game {
     /// `None` if the thread could not start, and in tests.
-    capturer: Option<Capturer>,
+    capturer: Option<Arc<Capturer>>,
     shared: Arc<Mutex<Shared>>,
-    live: bool,
 }
 
 struct Shared {
     status: Option<Status>,
-    /// Size of the last picture and how many there have been.
-    size: (u32, u32),
-    count: u64,
-    /// The newest picture that has not been drawn yet.
-    preview: Option<ColorImage>,
     saving: bool,
     save_result: Option<Result<String, String>>,
     folder: PathBuf,
+    scan: ScanState,
+    /// Newly read letters that the GUI has not collected.
+    hand: Option<Hand>,
+}
+
+/// What the GUI needs to know about scanning.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanState {
+    pub scanning: bool,
+    /// Whether any letters have been read since the app started.
+    pub has_read: bool,
+    /// Why the last scan gave no letters.
+    pub problem: Option<Problem>,
 }
 
 impl Default for Game {
@@ -40,46 +45,70 @@ impl Default for Game {
             capturer: None,
             shared: Arc::new(Mutex::new(Shared {
                 status: None,
-                size: (0, 0),
-                count: 0,
-                preview: None,
                 saving: false,
                 save_result: None,
                 folder: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../captures"),
+                scan: ScanState::default(),
+                hand: None,
             })),
-            live: false,
         }
     }
 }
 
 impl Game {
-    /// Starts looking for the game. Captures nothing until asked.
-    pub fn start(ctx: &egui::Context) -> Self {
+    /// Starts looking for the game. Captures nothing until asked. `on_change` runs on the
+    /// capture thread when there is something new to show.
+    pub fn start(on_change: impl Fn() + Send + 'static) -> Self {
+        Self::start_for(GAME_PROCESS, on_change)
+    }
+
+    /// The same for any program.
+    pub fn start_for(program: &str, on_change: impl Fn() + Send + 'static) -> Self {
         let mut game = Self::default();
-        let (shared, ctx) = (game.shared.clone(), ctx.clone());
-        let started = Capturer::start(GAME_PROCESS, move |event| {
+        let shared = game.shared.clone();
+        let started = Capturer::start(program, move |event| {
             receive(&shared, event);
-            ctx.request_repaint();
+            on_change();
         });
         match started {
-            Ok(capturer) => game.capturer = Some(capturer),
+            Ok(capturer) => game.capturer = Some(Arc::new(capturer)),
             Err(error) => game.lock().status = Some(Status::Failed(error.to_string())),
         }
         game
     }
 
-    pub fn is_live(&self) -> bool {
-        self.live
+    /// Takes one picture of the game and reads the letters in it.
+    pub fn scan(&self) {
+        scan(&self.shared, self.capturer.as_deref());
     }
 
-    pub fn set_live(&mut self, live: bool) {
-        self.live = live;
-        if !live {
-            self.lock().preview = None;
+    /// Something that starts a scan from anywhere, for the hotkey. It does nothing once the game
+    /// connection is gone.
+    pub fn scan_trigger(&self) -> impl Fn() + Send + Sync + 'static {
+        let shared = self.shared.clone();
+        let capturer = self.capturer.as_ref().map(Arc::downgrade);
+        move || {
+            if let Some(capturer) = capturer.as_ref().and_then(|capturer| capturer.upgrade()) {
+                scan(&shared, Some(&capturer));
+            }
         }
-        if let Some(capturer) = &self.capturer {
-            capturer.set_continuous(live.then_some(LIVE_INTERVAL));
-        }
+    }
+
+    pub fn scan_state(&self) -> ScanState {
+        self.lock().scan.clone()
+    }
+
+    /// Newly read letters, once.
+    pub fn take_hand(&self) -> Option<Hand> {
+        self.lock().hand.take()
+    }
+
+    /// The user changed the letters by hand, so a scan already under way must not replace them.
+    pub fn letters_edited(&self) {
+        let mut shared = self.lock();
+        shared.scan.scanning = false;
+        shared.scan.problem = None;
+        shared.hand = None;
     }
 
     /// Captures one picture and writes it to the captures folder.
@@ -87,10 +116,7 @@ impl Game {
         let mut shared = self.lock();
         shared.saving = true;
         shared.save_result = None;
-        drop(shared);
-        if let Some(capturer) = &self.capturer {
-            capturer.capture_once();
-        }
+        request(&mut shared, self.capturer.as_deref());
     }
 
     pub fn is_saving(&self) -> bool {
@@ -102,25 +128,13 @@ impl Game {
         self.lock().save_result.clone()
     }
 
-    pub fn take_preview(&self) -> Option<ColorImage> {
-        self.lock().preview.take()
-    }
-
     pub fn status_text(&self) -> String {
-        let shared = self.lock();
-        match &shared.status {
+        match &self.lock().status {
             None => "Looking for the game…".to_owned(),
             Some(Status::NotRunning) => "Game not running".to_owned(),
-            Some(Status::Minimized) => "Game minimized: restore it to capture".to_owned(),
+            Some(Status::Minimized) => "Game minimized: restore it to scan".to_owned(),
             Some(Status::Ready) => "Game found".to_owned(),
-            Some(Status::Capturing) if shared.count == 0 => "Capturing the game".to_owned(),
-            Some(Status::Capturing) => {
-                let (width, height) = shared.size;
-                format!(
-                    "Capturing the game: {width}x{height}, picture {}",
-                    shared.count
-                )
-            }
+            Some(Status::Capturing) => "Taking a picture of the game".to_owned(),
             Some(Status::Failed(reason)) => format!("Capture failed: {reason}"),
         }
     }
@@ -133,10 +147,62 @@ impl Game {
     pub fn receive(&self, event: Event) {
         receive(&self.shared, event);
     }
+
+    /// Stands in for a picture having been read.
+    #[cfg(test)]
+    pub fn finish_scan(&self, result: Result<Hand, Problem>) {
+        self.lock().finish_scan(result);
+    }
+}
+
+impl Shared {
+    /// No picture came, so whatever was waiting for one ends.
+    fn request_failed(&mut self, problem: Problem) {
+        if std::mem::take(&mut self.saving) {
+            self.save_result = Some(Err(format!("No screenshot saved: {}", problem.text())));
+        }
+        self.finish_scan(Err(problem));
+    }
+
+    /// Ends a scan, unless an edit has cancelled it. A failed one keeps the last letters.
+    fn finish_scan(&mut self, result: Result<Hand, Problem>) {
+        if !std::mem::take(&mut self.scan.scanning) {
+            return;
+        }
+        match result {
+            Ok(hand) => {
+                self.hand = Some(hand);
+                self.scan.has_read = true;
+            }
+            Err(problem) => self.scan.problem = Some(problem),
+        }
+    }
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn scan(shared: &Mutex<Shared>, capturer: Option<&Capturer>) {
+    let mut shared = lock(shared);
+    if shared.scan.scanning {
+        // Another press while the letters are being read would take a picture nobody needs.
+        return;
+    }
+    shared.scan.scanning = true;
+    shared.scan.problem = None;
+    request(&mut shared, capturer);
+}
+
+/// Asks for one picture. If the capture thread never started, no answer would come, so this
+/// gives one.
+fn request(shared: &mut Shared, capturer: Option<&Capturer>) {
+    if let Some(capturer) = capturer {
+        capturer.capture_once();
+    } else if let Some(Status::Failed(reason)) = &shared.status {
+        let problem = Problem::Failed(reason.clone());
+        shared.request_failed(problem);
+    }
 }
 
 /// Handles an event on the capture thread. The slow parts run without holding the lock, which
@@ -145,26 +211,19 @@ fn receive(shared: &Mutex<Shared>, event: Event) {
     match event {
         Event::Status(status) => lock(shared).status = Some(status),
         Event::RequestFailed(status) => {
-            let reason = match status {
-                Status::NotRunning => "the game is not running.".to_owned(),
-                Status::Minimized => "the game is minimized.".to_owned(),
-                Status::Failed(reason) => reason,
-                Status::Ready | Status::Capturing => "no picture arrived.".to_owned(),
-            };
-            let mut shared = lock(shared);
-            shared.saving = false;
-            shared.save_result = Some(Err(format!("No screenshot saved: {reason}")));
+            lock(shared).request_failed(Problem::from(status));
         }
-        Event::Picture { image, requested } => {
-            let preview = shrink(&image);
-            let folder = {
-                let mut shared = lock(shared);
-                shared.size = image.dimensions();
-                shared.count += 1;
-                shared.preview = Some(preview);
-                shared.folder.clone()
+        // One picture answers both requests, if both were made.
+        Event::Picture(image) => {
+            let (saving, scanning, folder) = {
+                let shared = lock(shared);
+                (shared.saving, shared.scan.scanning, shared.folder.clone())
             };
-            if requested {
+            if scanning {
+                let result = read_hand(&image);
+                lock(shared).finish_scan(result);
+            }
+            if saving {
                 let result = save(&folder, &image)
                     .map(|name| format!("Saved {name} in the captures folder."))
                     .map_err(|e| format!("No screenshot saved: {e}"));
@@ -174,18 +233,6 @@ fn receive(shared: &Mutex<Shared>, event: Event) {
             }
         }
     }
-}
-
-fn shrink(image: &RgbaImage) -> ColorImage {
-    let (width, height) = image.dimensions();
-    let (max_width, max_height) = PREVIEW_SIZE;
-    let scale = (f64::from(max_width) / f64::from(width))
-        .min(f64::from(max_height) / f64::from(height))
-        .min(1.0);
-    let scaled = |size: u32| ((f64::from(size) * scale) as u32).max(1);
-    let small = image::imageops::thumbnail(image, scaled(width), scaled(height));
-    let size = [small.width() as usize, small.height() as usize];
-    ColorImage::from_rgba_unmultiplied(size, small.as_raw())
 }
 
 /// Writes a PNG numbered after the highest one in the folder and returns its file name.
@@ -239,6 +286,10 @@ mod tests {
         })
     }
 
+    fn give_picture(game: &Game) {
+        game.receive(Event::Picture(picture()));
+    }
+
     #[test]
     fn a_requested_picture_is_saved_without_loss_or_overwriting() {
         let folder = std::env::temp_dir().join(format!("tob-save-test-{}", std::process::id()));
@@ -247,10 +298,7 @@ mod tests {
         for number in 1..=2 {
             game.save_screenshot();
             assert!(game.is_saving());
-            game.receive(Event::Picture {
-                image: picture(),
-                requested: true,
-            });
+            give_picture(&game);
             assert!(!game.is_saving());
             let name = format!("game-{number:03}-300x200.png");
             assert!(game.save_result().unwrap().unwrap().contains(&name));
@@ -274,23 +322,46 @@ mod tests {
     }
 
     #[test]
-    fn live_pictures_are_counted_but_not_saved() {
+    fn a_scan_reads_without_saving_and_a_save_does_not_read() {
         let game = Game::default();
         game.lock().folder = PathBuf::from("must-not-be-created");
-        game.receive(Event::Status(Status::Capturing));
-        game.receive(Event::Picture {
-            image: picture(),
-            requested: false,
-        });
-        assert_eq!(game.status_text(), "Capturing the game: 300x200, picture 1");
-        assert!(game.save_result().is_none());
+        game.scan();
+        assert!(game.scan_state().scanning);
+        give_picture(&game);
+        assert_eq!(game.scan_state().problem, Some(Problem::NoRack));
+        assert!(!game.scan_state().scanning && game.save_result().is_none());
         assert!(!Path::new("must-not-be-created").exists());
+
+        let folder = std::env::temp_dir().join(format!("tob-only-save-{}", std::process::id()));
+        game.letters_edited();
+        game.lock().folder = folder.clone();
+        game.save_screenshot();
+        give_picture(&game);
+        assert!(game.save_result().unwrap().is_ok());
+        assert_eq!(game.scan_state().problem, None);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
-    fn previews_keep_their_shape_and_are_never_enlarged() {
-        assert_eq!(shrink(&RgbaImage::new(2560, 1440)).resolution(), [568, 320]);
-        assert_eq!(shrink(&RgbaImage::new(2560, 400)).resolution(), [960, 150]);
-        assert_eq!(shrink(&RgbaImage::new(100, 50)).resolution(), [100, 50]);
+    fn an_edit_cancels_a_scan() {
+        let game = Game::default();
+        game.scan();
+        game.letters_edited();
+        game.finish_scan(Ok(Vec::new()));
+        assert_eq!(game.take_hand(), None);
+    }
+
+    #[test]
+    fn scans_and_saves_say_so_if_capturing_never_started() {
+        let game = Game::default();
+        game.receive(Event::Status(Status::Failed("no thread".to_owned())));
+        game.scan();
+        let state = game.scan_state();
+        assert!(!state.scanning);
+        assert_eq!(state.problem, Some(Problem::Failed("no thread".to_owned())));
+
+        game.save_screenshot();
+        assert!(!game.is_saving());
+        assert!(game.save_result().unwrap().is_err());
     }
 }

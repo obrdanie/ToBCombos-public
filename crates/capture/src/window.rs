@@ -118,16 +118,6 @@ impl GameWindow {
             (frame_width, frame_height),
         )
     }
-
-    /// The size of the game's picture, if it can be read.
-    pub fn picture_size(&self) -> Option<(u32, u32)> {
-        let mut client = RECT::default();
-        unsafe { GetClientRect(self.hwnd, &mut client) }.ok()?;
-        Some((
-            u32::try_from(client.right).ok()?,
-            u32::try_from(client.bottom).ok()?,
-        ))
-    }
 }
 
 /// Part of a frame. The right and bottom edges are not included.
