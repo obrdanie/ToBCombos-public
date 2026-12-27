@@ -87,7 +87,6 @@ your PC, so read it before you share it.
 - This is an unofficial fan project, not connected to the game's developer. The game has online
   leaderboards, so check what the developer says about helper tools.
 - To remove the app, delete its folder. Everything it saves is in there.
-
 - The words and their stats come from your installed game, so they stay current. Without it, the app
   uses a built-in copy, which can be older than the latest game update.
 
