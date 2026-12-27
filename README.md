@@ -8,7 +8,7 @@
 and ToBCombos reads your letters and lists the words, longest first.
 
 <p align="center">
-  <img src="docs/demo.gif" width="440" alt="Pressing Scan fills in the letters and lists the words. Clicking a word shows its stats. Clicking Score sorts by score.">
+  <img src="docs/demo.gif" width="440" alt="Pressing Scan fills in the letters and lists the words. Pointing at a word picks out its letters in the hand. Clicking it shows its stats. Clicking Score sorts by score.">
 </p>
 
 ## Get started

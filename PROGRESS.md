@@ -554,7 +554,10 @@ real game, and other graphics cards.
 | Idle app, processor | 0.00 s over 10 s |
 | Private memory, words loaded | 195 MB |
 
-Not checked: the real game. `docs/demo.gif` still shows the old window.
+Not checked: the real game.
+
+`docs/demo.gif` shows the new window. It was recorded from a temporary copy of the app with a scripted
+pointer, scanning a test picture. The mouse pointer was drawn in.
 
 ## Built-in words, 2026-12-27
 
