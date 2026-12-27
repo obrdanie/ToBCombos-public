@@ -1,0 +1,12 @@
+[package]
+name = "tob-vision"
+description = "Reads the letters in a Towers of Babble hand from a picture of the game"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"

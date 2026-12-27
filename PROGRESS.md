@@ -1,0 +1,366 @@
+# ToBCombos: progress
+
+| Phase | Status | Branch |
+|---|---|---|
+| 1. Word finder | Done, 2026-12-26 | `phase-1-word-finder` |
+| 2. Desktop app | Done, 2026-12-26; one manual check left | `phase-2-desktop-app` |
+| 2b. First look at the game screen | Done, 2026-12-26 | `phase-2b-first-look` |
+| 3. Capture the game window | Done, 2026-12-26 | `phase-3-capture` |
+| 4. Read the letters | Done, 2026-12-26; labels not yet confirmed by the user | `phase-4-read-letters` |
+| 5. Scanning and live updates | Next | |
+
+## Phase 1: Word finder
+
+### Built
+
+- Cargo workspace with one crate, `crates/core` (package `tob-core`).
+- `WordList::load(folder)` reads `units.json`, `blacklist.txt` and `cursed_words.txt`.
+- `WordList::solve(hand)` returns the matching words in the default order.
+- `LoadError` names the file at fault; its `Display` text is meant to be shown to the user.
+- `cargo run --release -p tob-core --example solve -- retains`
+
+### Decisions
+
+- **Sorted once, at load.** Searching keeps that order, so results need no sorting.
+- **Plain scan, no index.** Measured searches are well under the target.
+- **All fields are loaded**, including `specials` and `deltas`, so Phase 2 can show details.
+- **An unknown `kind`, or a missing required field, is a load error**, not a skipped word.
+  Entries in `defaults` are ignored, including their extra `FACTORY` kind.
+- **Words with characters outside a-z are dropped.** The current data has none.
+
+### Measured (release build, i7-13700KF, 5 runs each)
+
+| Letters | Matches | Search |
+|---|---|---|
+| `quixotc` | 17 | 1.9 to 2.4 ms |
+| `retains` | 283 | 2.2 to 3.2 ms |
+| 17 different letters | 18,948 | 2.6 to 5.7 ms |
+| 35 letters, all of A-Z | 128,061 | 2.7 to 5.9 ms |
+
+Loading takes 185 to 293 ms with the files already in the disk cache. A first load after a
+restart was not measured. In a debug build, one run loaded in 1.1 s and searched in 13.4 ms.
+
+### Checks
+
+`cargo fmt --check`, clippy with `-D warnings`, and all 14 tests pass. The expected counts in
+`MASTER_PROMPT.md` were also reproduced by a separate Python script.
+
+### Known problems
+
+None.
+
+### For Phase 2
+
+- `.cargo/config.toml` is git-ignored. In a new clone or worktree, create it again as
+  described in `MASTER_PROMPT.md`, or build output will land in OneDrive.
+- Loading blocks, so call it from a background thread. It reports no progress percentage.
+- `solve` returns references into the `WordList`.
+- `damage` exists only on `TOWER` words, so sorting by damage puts all other kinds last.
+
+## Phase 2: Desktop app
+
+### Built
+
+- `crates/app` (package `tob-app`, program `tobcombos.exe`), using `eframe` 0.38.1.
+- Run it with `cargo run --release -p tob-app`. An optional argument is the word data
+  folder; without it, the app looks in this repo's root folder, where the word files have to be copied.
+- `loader.rs` loads on a background thread, `query.rs` filters, sorts and groups, `state.rs`
+  holds the app state, `details.rs` turns a word's data into text, and `ui.rs` only draws.
+- Added to `tob-core`: `WordList::matches`, `LetterCounts::total` and
+  `LetterCounts::has_repeat`.
+
+### Decisions
+
+- **Length headings appear only in the length sort.** The other sorts mix lengths.
+- **Ties keep the default order** in the Scrabble and damage sorts.
+- **A Damage column appears only when sorting by damage.** `-` means the word has none.
+- **"Must include" counts repeats:** `ee` needs two E's.
+- **Loading shows a spinner, not a percentage,** because it takes about 0.2 s.
+- **Searches run on the GUI thread,** once per change. They are fast enough (see below).
+- **Stat changes keep the game's words** (`add`, `mult`, `grant`), since their exact effect
+  has not been confirmed.
+- **Actions and qualities are one kind, `Mod`,** at the user's request (changed after Phase 3).
+- **Each kind has the game's own marker:** an orange square (`FF8E16`) for towers, a green square
+  (`B3D21C`) for harvesters and a red dot (`CD1863`) for mods.
+
+### Measured (release build, no window, 440x680)
+
+CPU time per frame, over two runs, while typing 35 letters (up to 116,702 words listed) and
+scrolling 300 steps. Graphics card time is not included.
+
+| | Median | Worst |
+|---|---|---|
+| Typing, including the search | 3.7 to 4.6 ms | 13.0 ms |
+| Scrolling | 0.16 to 0.18 ms | 0.8 ms |
+
+Repeat with `cargo test --release -p tob-app -- --ignored --nocapture`. The app used 306 MB
+of memory with the words loaded. The `.exe` is about 15 MB.
+
+### Checks
+
+- `cargo fmt --check`, clippy with `-D warnings`, and all 42 tests pass. Expected filter
+  counts came from a separate Python script.
+- In the real window: `retains` showed 283 words, and the damage sort and details panel worked.
+- By tests that draw without a window: always on top sends the right command, the cursed
+  marker, the error screen with **Try again**, and **Reset filters**.
+- A small test window using the same always-on-top command did become topmost.
+
+### Still to check by hand
+
+- The always-on-top checkbox in the app itself. The automated click on it was interrupted.
+
+### Known problems
+
+- The release build still opens a console window. Phase 6 removes it.
+
+### For later phases
+
+- Set `state.query.hand` and call `state.refresh()` to show a new hand.
+- In eframe 0.38, `App::logic` also runs while the window is hidden, if a repaint is
+  requested; `App::ui` does not. Poll background work in `logic`, as the loader does.
+- Cargo locks its output folder, so clippy and tests only run side by side if clippy gets its
+  own: `CARGO_TARGET_DIR=C:/<another folder>/tobcombos-clippy`.
+
+## Phase 2b: First look at the game screen
+
+Five JPEG screenshots in `captures/early/` (git-ignored). Four show the game between waves at
+2560x1440. One is a menu at 2560x1369. No app code was written.
+
+### What each image shows
+
+| Image | Rack | Typed word |
+|---|---|---|
+| `full_hand` | `TAWJYMIDNTEDDTUN`, all 16 unlocked slots full. A is amber, E is grey | None |
+| `hand_with_missing_pieces` | `TINDTILI` with 6 gaps, 14 unlocked | `DIEFER`, R is grey |
+| `hand_with_missing_pieces_2` | `IPPILEIII`, then 3 empty slots, 12 unlocked | None |
+| `hand_with_missing_pieces_3` | `ROGIHGINTAALNOGT`, then 6 empty, 22 unlocked. All three G's are amber | None |
+| `no_hand` | None: level preview menu | None |
+
+The 6 gaps in the second image match the 6 letters typed, so tiles do leave the rack.
+
+### Layout at 2560x1440
+
+| Part | Position in pixels |
+|---|---|
+| Bottom panel | Full width, starts at y = 1176 |
+| Rack area in the panel | Between dividers at about x = 684 and x = 2205 |
+| First slot | x 725 to 801, y 1251 to 1327 |
+| Slots | About 75 wide, repeating every 85.4; 17 columns |
+| Second row | y 1337 to 1411 |
+| Typed-word tiles | About 94 wide, repeating every 106.6, y 1019 to 1112 |
+
+The typed word is centred at about x = 1325, not on the rack (about 1445).
+
+### Colours
+
+| Thing | Colour |
+|---|---|
+| Panel | `F0F0F0` |
+| Cream tile | `E8DDA7` |
+| Amber tile | `E5B43B` |
+| Grey tile | `BDC1B0` |
+| Empty, unlocked slot | `CDCDCD` |
+| Locked slot | `EDEDED` |
+
+- Colours barely changed between images, despite JPEG compression and different maps.
+- Grey tiles and empty slots are close. Grey tiles are slightly green and contain a letter.
+- Locked slots almost match the panel, so do not rely on seeing them.
+- Letters are bold, black, sans-serif capitals. The font was not identified.
+- Nothing covered the rack in these images. Tiles cast a soft shadow below them.
+
+### Still open
+
+See the "Unverified" list in `MASTER_PROMPT.md`. Amber may mean an upgraded letter, since all
+three G's in one image were amber, but this is a guess.
+
+### Changes to later phases
+
+- **Phase 3:** test at two window sizes.
+- **Phase 4:** find the slot grid by colour, read the typed word separately, use the tile
+  values as a cross-check, and collect the letters and situations not yet seen.
+- **Phase 5:** the hand is the rack plus the typed word.
+- **Phases 3, 5 and 6:** an Auto / Manual switch, requested by the user. Manual is the default:
+  the app reads the game only when **Scan** or the hotkey is pressed.
+
+## Phase 3: Capture the game window
+
+Tested first with a stand-in window, then with the real game between waves.
+
+### Built
+
+- `crates/capture` (package `tob-capture`), using `windows-capture` 2.0.1.
+- `Capturer::start(program, on_event)` runs a background thread. `capture_once()` takes one
+  picture; `set_continuous(Some(interval))` keeps going until it is given `None`.
+- Events: `Status`, `Picture { image, requested }` and `RequestFailed(status)`. Pictures are
+  `RgbaImage`, without the title bar and borders.
+- In the app: a status line, a **Live preview** checkbox (off by default) and **Save
+  screenshot**, which writes `captures/game-NNN-WIDTHxHEIGHT.png` and never overwrites a file.
+- `game.rs` connects the capture thread to the app.
+
+### Decisions
+
+- **One extra status, `Ready`:** the game is there but nothing is being captured. Manual mode
+  needs it.
+- **Nothing is captured until asked.** While idle, the thread only checks the window's state.
+- **A single capture always starts a new session,** because Windows sends a picture at the start
+  of one even if the window is not changing.
+- **The window is found by program name,** ignoring dialogs and tool windows. The largest wins.
+- **The crop is measured for every frame.** The library only removes the title bar, not the
+  side borders.
+- **Capture restarts if the picture size stays wrong for 1 second.** The library drops the first
+  frame after a resize, and a still window sends no other.
+- **Alpha is always set to 255.**
+
+### Measured with the stand-in (release build of the app)
+
+| App state | CPU, share of one core |
+|---|---|
+| Game found, idle | 0.0% |
+| Live preview, 2560x1421, twice a second | 2.9% |
+| The same, with ToBCombos minimized | 2.6% |
+
+- A single capture took about 155 ms, or 337 ms for the first one (debug build, small windows).
+- Private memory was 501 MB idle and 539 MB with the live preview. The 306 MB in Phase 2 may
+  have been measured differently.
+
+### Checks
+
+- `cargo fmt --check`, clippy with `-D warnings`, and all 51 ordinary tests pass.
+- Five live tests also pass. They open windows, so they are ignored by default:
+  `cargo test -p tob-capture -- --ignored --test-threads=1`. They cover covered, minimized,
+  restored, resized, closed, reopened and maximized windows, odd widths, and the capture rate.
+  Still pictures are compared pixel by pixel, except near the corners.
+- The release app was driven through the same states, including 5 seconds minimized.
+- To try the app without the game, build the example `standin`, copy it to a file named
+  `TowersOfBabble.exe` and run that.
+
+### Results with the real game
+
+- **Exact:** a screenshot and a copy of the screen differed in 0.039% of pixels, all at the red
+  entrance arrows on the map's left edge, which look animated. The rack area was identical.
+- **Covered:** with another window over the whole game, the rack area was still identical, and
+  live capture kept running.
+- **ToBCombos minimized** for 5 seconds: the picture count went from 32 to 44.
+- **Game minimized and restored:** the status was right and capture continued by itself.
+- **Sizes:** 2560x1369 (maximized), 1600x900 and 1184x961 were all captured correctly.
+- **CPU with live preview** at 2560x1369: 4.7% of one core. The game itself used about 197%.
+- **Rack position:** the interface keeps its 2560x1440 layout (see Phase 2b), scaled by
+  `min(width / 2560, height / 1440)`, centred sideways and fixed to the bottom edge. This matched
+  the first slot at all three sizes to within about a pixel.
+- **Game closed** while ToBCombos was open: the status changed to "Game not running". Checked by
+  the user.
+- **Not tested:** fullscreen at 2560x1440. Phase 4 needs a fixture of it anyway.
+
+### Known problems
+
+- Windows 11 rounds the corners of a window that is not maximized, so the outermost corner
+  pixels of a picture are black. The rack is not near them.
+- The screenshot folder is this repo's path, fixed when the app is built. Phase 6 moves it next to
+  the `.exe` for release builds.
+- HDR displays were not tested. Colours could look washed out there.
+- Only 100% display scaling was tested, which is what this PC uses. Other scales are handled in
+  code but unproven.
+
+### For later phases
+
+- Use **Save screenshot** to collect the Phase 4 fixtures. Five are in `captures/` already, all of
+  the hand `TONABMDQANBQ` between waves, which adds B and Q to the letters seen.
+- For Phase 5, a manual scan that needs two matching reads can use `set_continuous` with a
+  short interval, then stop it.
+- Events arrive on the capture thread. A slow handler delays the status, but only the newest
+  picture is kept, so no backlog builds.
+
+## Phase 4: Read the letters
+
+### Built
+
+- `crates/vision` (package `tob-vision`). `read(&image)` gives `Reading::NoRack`, or
+  `Reading::Rack` with all 34 slots (tile, empty, locked or unknown) and the typed word.
+- Each `Tile` has its position, the letter (`None` if uncertain), the best and second-best guess
+  with scores, and the small number if it could be read.
+- `layout.rs` finds the panel and slots, `glyph.rs` cuts out letters, `templates.rs` holds the
+  examples, `reader.rs` makes the decisions and `debug.rs` draws them on the picture.
+- `templates.png`, built into the program. Make it again with
+  `cargo run --release -p tob-vision --example build_templates`.
+- Read pictures, and save copies with boxes and scores drawn on them:
+  `cargo run --release -p tob-vision --example scan -- --debug out picture.png`
+- Save a picture of the running game without the app:
+  `cargo run -p tob-capture --example snap -- out.png`
+
+### How it works
+
+1. Work out the layout from the window size, check that the panel is plain, and measure its two
+   divider lines. If any of this fails, there is no rack.
+2. In each slot, look for a plain background with one dark letter in the middle. The tile's colour
+   is not used, so amber, grey, pale and darkened tiles all work.
+3. Resize the letter to a standard height and compare it with the stored examples, blurred to
+   match the picture's resolution.
+4. Compare the best letter with every other one only where the two differ. This is what separates
+   O/Q and C/G.
+5. A letter is certain only if it fits well, beats every rival, has a number beside it, and that
+   number does not contradict it.
+
+### Decisions
+
+- **Template matching was enough.** No classifier was trained.
+- **Small windows have extra examples** for 13 letters, because the game draws small letters
+  thinner and the tail of the Q almost disappears.
+- **Numbers under 6 pixels tall are ignored:** 3 looks like 8. At 1700x1000 and below, most tiles
+  therefore have no cross-check.
+- **A tile without a number is uncertain.** A test showed that a B with its lower part covered
+  looks exactly like an R.
+- **A rack darkened by a menu is still read,** since the hand has not changed.
+- **Anything over the top or bottom edge of the slot area gives "no rack",** not a partial hand.
+- **Image crates are optimized in development builds** (`Cargo.toml`), to keep the tests fast.
+
+### Fixtures
+
+31 lossless captures in `crates/vision/tests/fixtures/`, listed in `labels.json`: 9 for
+building the examples and 22 for testing. Claude collected most of them by operating the game,
+with the user's permission. They cover five window sizes, a wave, tower placing, the dictionary,
+the pause menu, the level-failed screen and half-typed words.
+
+`menu-void.png` is the level menu, which has no rack.
+
+**The pictures exist only on this PC** (38 MB) and must never be committed, because the repo is
+meant to be public. Only `labels.json` is in the repo. In a copy without the pictures, the vision tests print
+`SKIPPED` and pass without checking anything. Keep a backup: `templates.png` cannot be made again
+without them.
+
+The labels were compared with the tiles by Claude. **The user has not confirmed them yet.**
+
+### Measured
+
+- **Held-out tiles: 246 of 246 correct,** none uncertain. Every letter has at least one example.
+  The fewest are K (1), C and Z (2), and W and X (3).
+- **Speed** in a release build: median 11 ms, worst 20 to 29 ms per picture.
+- **The closest call** is Q against O at 1600x900: 0.68, where the limit is 0.65. Expect an
+  occasional uncertain Q in small windows.
+- **The early JPEGs,** not counted above: all 55 tiles correct, including amber and grey ones, a
+  hand of 16 and 2560x1440. The menu picture gave no rack.
+- **No rack:** a lossless capture of the level menu gave no rack and no letters.
+
+**Read these numbers with care:** the held-out pictures did not go into the examples, but the
+method was adjusted while looking at them. All letters come from one font, so tiles are much
+alike. The 20 hands compared in Phase 5 will be the first truly fresh test.
+
+### Checks
+
+- `cargo fmt --check`, clippy with `-D warnings`, and all ordinary tests pass.
+- Tests also cover plain pictures, the map without the panel, menus painted over the rack, tiles
+  partly covered in 342 ways, an empty rack, symbols that are not letters, and a second row made
+  by copying tiles.
+
+### Still needed
+
+Save these with **Save screenshot** and add them to the fixtures:
+
+- Letters in the second row, and amber and grey tiles. These need an upgraded rack.
+- A tooltip over the rack, a typed word of 8 or more letters, and 2560x1440.
+
+### For Phase 5
+
+- Use `Reading::is_certain()`, then `rack_tiles()` and `typed_tiles()`. Together they are the hand.
+- Tiles are missed or unknown while they move, for example in the middle of typing. Two matching
+  reads are needed, as planned.
+- `NoRack` means "keep the last results".

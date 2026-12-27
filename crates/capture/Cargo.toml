@@ -1,0 +1,25 @@
+[package]
+name = "tob-capture"
+description = "Finds the Towers of Babble window and captures pictures of it (Windows only)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+image = { version = "0.25.10", default-features = false }
+windows-capture = "2.0.1"
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+windows = { version = "0.62.2", features = ["Win32_System_LibraryLoader"] }

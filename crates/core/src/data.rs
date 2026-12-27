@@ -1,0 +1,166 @@
+use std::cmp::Reverse;
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::{LetterCounts, LoadError};
+
+/// The shortest word the game accepts.
+pub const MIN_WORD_LEN: usize = 3;
+/// The longest word the game accepts.
+pub const MAX_WORD_LEN: usize = 15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Kind {
+    Tower,
+    Harvester,
+    /// The game's files split these into actions and qualities. The app does not.
+    #[serde(rename = "MODIFIER_ACTION", alias = "MODIFIER_QUALITY")]
+    Mod,
+}
+
+/// One word's entry in `units.json`. Which optional fields exist depends on the kind.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unit {
+    pub word: String,
+    pub kind: Kind,
+    pub budget: f64,
+    pub scrabble: u32,
+    pub health: Option<f64>,
+    pub damage: Option<f64>,
+    pub range: Option<f64>,
+    pub attack_interval: Option<f64>,
+    pub armor: Option<f64>,
+    pub targeting: Option<String>,
+    pub harvest_amount: Option<f64>,
+    pub harvest_interval: Option<f64>,
+    pub harvest_types: Option<u32>,
+    pub harvest_range: Option<f64>,
+    #[serde(default)]
+    pub harvest_resources: Vec<String>,
+    #[serde(default)]
+    pub specials: Vec<Special>,
+    #[serde(default)]
+    pub deltas: Vec<StatDelta>,
+}
+
+/// A special ability of a tower or harvester.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Special {
+    pub name: String,
+    pub value: f64,
+}
+
+/// A stat change made by a mod.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StatDelta {
+    pub stat: String,
+    pub op: String,
+    pub value: f64,
+}
+
+/// A playable word.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Word {
+    /// The game's data. `unit.word` is always lowercase a-z.
+    pub unit: Unit,
+    /// Whether the game labels this word as cursed.
+    pub cursed: bool,
+    pub letters: LetterCounts,
+}
+
+/// Every playable word, in the default order: longest first, then highest Scrabble score,
+/// then alphabetical.
+#[derive(Debug, Clone)]
+pub struct WordList {
+    words: Vec<Word>,
+}
+
+impl WordList {
+    /// Loads `units.json`, `blacklist.txt` and `cursed_words.txt` from `folder`.
+    pub fn load(folder: &Path) -> Result<Self, LoadError> {
+        // The small files go first so that a missing one is reported at once.
+        let blacklist = read_word_set(&folder.join("blacklist.txt"))?;
+        let cursed = read_word_set(&folder.join("cursed_words.txt"))?;
+        let units = read_units(&folder.join("units.json"))?;
+
+        let mut words: Vec<Word> = units
+            .into_iter()
+            .filter_map(|mut unit| {
+                unit.word.make_ascii_lowercase();
+                let playable = (MIN_WORD_LEN..=MAX_WORD_LEN).contains(&unit.word.len())
+                    && unit.word.bytes().all(|b| b.is_ascii_lowercase())
+                    && !blacklist.contains(&unit.word);
+                playable.then(|| Word {
+                    cursed: cursed.contains(&unit.word),
+                    letters: LetterCounts::new(&unit.word),
+                    unit,
+                })
+            })
+            .collect();
+
+        // Sorting once here means every search result is already in order.
+        words.sort_unstable_by(|a, b| {
+            let key = |w: &Word| (Reverse(w.unit.word.len()), Reverse(w.unit.scrabble));
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| a.unit.word.cmp(&b.unit.word))
+        });
+        Ok(Self { words })
+    }
+
+    /// All playable words, in the default order.
+    pub fn words(&self) -> &[Word] {
+        &self.words
+    }
+
+    /// The words that can be spelled from `hand`, in the default order. Case, spaces and
+    /// anything outside A-Z in `hand` are ignored.
+    pub fn solve(&self, hand: &str) -> Vec<&Word> {
+        self.matches(hand).map(|(_, word)| word).collect()
+    }
+
+    /// Like [`Self::solve`], but lazy, and with each word's position in [`Self::words`].
+    pub fn matches(&self, hand: &str) -> impl Iterator<Item = (usize, &Word)> {
+        let hand = LetterCounts::new(hand);
+        self.words
+            .iter()
+            .enumerate()
+            .filter(move |(_, word)| word.letters.fits_in(&hand))
+    }
+}
+
+fn read_text(path: &Path) -> Result<String, LoadError> {
+    fs::read_to_string(path).map_err(|source| LoadError::Read {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// Reads a file with one word per line into a lowercase set.
+fn read_word_set(path: &Path) -> Result<HashSet<String>, LoadError> {
+    Ok(read_text(path)?
+        .lines()
+        .map(|line| line.trim().to_ascii_lowercase())
+        .filter(|word| !word.is_empty())
+        .collect())
+}
+
+fn read_units(path: &Path) -> Result<Vec<Unit>, LoadError> {
+    /// The file also has a `defaults` list, which is not needed.
+    #[derive(Deserialize)]
+    struct UnitsFile {
+        units: Vec<Unit>,
+    }
+
+    let file: UnitsFile =
+        serde_json::from_str(&read_text(path)?).map_err(|source| LoadError::Parse {
+            path: path.to_owned(),
+            source,
+        })?;
+    Ok(file.units)
+}

@@ -1,0 +1,746 @@
+//! Drawing code. Decisions about what to show live in `state` and `query`.
+
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+
+use eframe::egui::{
+    self, Align2, Color32, ComboBox, DragValue, FontId, Grid, Panel, RichText, Role, ScrollArea,
+    Sense, TextEdit, Ui, ViewportCommand, WidgetInfo, WindowLevel, pos2, vec2,
+};
+use tob_core::{Kind, MAX_WORD_LEN, MIN_WORD_LEN, Word};
+
+use crate::details::{details, kind_name};
+use crate::game::Game;
+use crate::loader::Loader;
+use crate::query::{Filters, RepeatRule, Row, Sort};
+use crate::state::{State, View};
+
+const ROW_HEIGHT: f32 = 22.0;
+const PREVIEW_HEIGHT: f32 = 140.0;
+/// Width and height of the coloured shape that shows a word's kind.
+const MARKER_SIZE: f32 = 9.0;
+/// Above the highest score of any word (51 in the current data).
+const SCRABBLE_RANGE: RangeInclusive<u32> = 0..=99;
+
+pub struct App {
+    state: State,
+    folder: PathBuf,
+    loader: Option<Loader>,
+    game: Game,
+    preview: Option<egui::TextureHandle>,
+    always_on_top: bool,
+    focus_letters: bool,
+    scroll_to_top: bool,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, folder: PathBuf) -> Self {
+        let mut app = Self {
+            state: State::new(),
+            folder,
+            loader: None,
+            game: Game::start(ctx),
+            preview: None,
+            always_on_top: false,
+            focus_letters: true,
+            scroll_to_top: false,
+        };
+        app.start_loading(ctx);
+        app
+    }
+
+    fn start_loading(&mut self, ctx: &egui::Context) {
+        self.state.start_loading();
+        let ctx = ctx.clone();
+        self.loader = Some(Loader::start(self.folder.clone(), move || {
+            ctx.request_repaint();
+        }));
+    }
+
+    fn poll_loader(&mut self) {
+        if let Some(result) = self.loader.as_ref().and_then(Loader::poll) {
+            self.loader = None;
+            self.state.finish_loading(result);
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        Panel::top("controls").show(ui, |ui| {
+            ui.add_space(6.0);
+            self.letters_row(ui);
+            self.filter_rows(ui);
+            ui.add_space(4.0);
+        });
+        Panel::top("game").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.game_rows(ui);
+            ui.add_space(4.0);
+        });
+        // Search before drawing the rest, so the list never lags behind the controls.
+        self.scroll_to_top |= self.state.refresh();
+
+        Panel::bottom("status").show(ui, |ui| self.status_row(ui));
+        if let Some(word) = self.state.selected_word() {
+            Panel::bottom("details").show(ui, |ui| details_panel(ui, word));
+        }
+        egui::CentralPanel::default().show(ui, |ui| self.main_area(ui));
+    }
+
+    fn letters_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let label = ui.label("Letters");
+            let clear_width = 60.0;
+            let letters = ui
+                .add(
+                    TextEdit::singleline(&mut self.state.query.hand)
+                        .hint_text("Type your hand")
+                        .font(FontId::monospace(20.0))
+                        .desired_width(ui.available_width() - clear_width),
+                )
+                .labelled_by(label.id);
+            if std::mem::take(&mut self.focus_letters) {
+                letters.request_focus();
+            }
+            if ui.button("Clear").clicked() {
+                self.state.query.hand.clear();
+                letters.request_focus();
+            }
+        });
+    }
+
+    fn filter_rows(&mut self, ui: &mut Ui) {
+        let query = &mut self.state.query;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Sort");
+            ui.selectable_value(&mut query.sort, Sort::Length, "Length");
+            ui.selectable_value(&mut query.sort, Sort::Scrabble, "Score");
+            ui.selectable_value(&mut query.sort, Sort::Damage, "Damage");
+        });
+        let filters = &mut query.filters;
+        ui.horizontal_wrapped(|ui| {
+            for (shown, kind) in [
+                (&mut filters.kinds.tower, Kind::Tower),
+                (&mut filters.kinds.harvester, Kind::Harvester),
+                (&mut filters.kinds.mods, Kind::Mod),
+            ] {
+                ui.checkbox(shown, kind_name(kind));
+                marker(ui, kind);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Min length");
+            ui.add(DragValue::new(&mut filters.min_len).range(MIN_WORD_LEN..=MAX_WORD_LEN))
+                .labelled_by(label.id);
+            let label = ui.label("Must include");
+            ui.add(TextEdit::singleline(&mut filters.must_include).desired_width(70.0))
+                .labelled_by(label.id);
+            ui.checkbox(&mut filters.hide_cursed, "Hide cursed");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Level rules");
+            ComboBox::from_id_salt("repeats")
+                .selected_text(repeat_name(filters.repeats))
+                .show_ui(ui, |ui| {
+                    for rule in [
+                        RepeatRule::Any,
+                        RepeatRule::NoRepeats,
+                        RepeatRule::MustRepeat,
+                    ] {
+                        ui.selectable_value(&mut filters.repeats, rule, repeat_name(rule));
+                    }
+                });
+            let label = ui.label("Min score");
+            ui.add(DragValue::new(&mut filters.min_scrabble).range(SCRABBLE_RANGE))
+                .labelled_by(label.id);
+        });
+    }
+
+    fn game_rows(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(self.game.status_text());
+        });
+        ui.horizontal_wrapped(|ui| {
+            let mut live = self.game.is_live();
+            if ui.checkbox(&mut live, "Live preview").changed() {
+                self.game.set_live(live);
+            }
+            let save = egui::Button::new("Save screenshot");
+            if ui.add_enabled(!self.game.is_saving(), save).clicked() {
+                self.game.save_screenshot();
+            }
+        });
+        if let Some(result) = self.game.save_result() {
+            match result {
+                Ok(message) => ui.label(message),
+                Err(message) => ui.colored_label(ui.visuals().error_fg_color, message),
+            };
+        }
+        if !self.game.is_live() {
+            self.preview = None;
+            return;
+        }
+        if let Some(picture) = self.game.take_preview() {
+            let options = egui::TextureOptions::LINEAR;
+            match &mut self.preview {
+                Some(texture) => texture.set(picture, options),
+                None => self.preview = Some(ui.ctx().load_texture("preview", picture, options)),
+            }
+        }
+        if let Some(texture) = &self.preview {
+            let max = vec2(ui.available_width(), PREVIEW_HEIGHT);
+            ui.add(egui::Image::new(texture).max_size(max));
+        }
+    }
+
+    fn status_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if self.state.view() != View::Loading && !self.state.words().is_empty() {
+                let results = self.state.results();
+                let count = if results.shown == results.spellable {
+                    format!("{} words", results.shown)
+                } else {
+                    format!("{} of {} words", results.shown, results.spellable)
+                };
+                ui.label(format!("{count}, {} letters", self.state.letter_count()));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .checkbox(&mut self.always_on_top, "Always on top")
+                    .changed()
+                {
+                    let level = if self.always_on_top {
+                        WindowLevel::AlwaysOnTop
+                    } else {
+                        WindowLevel::Normal
+                    };
+                    ui.ctx()
+                        .send_viewport_cmd(ViewportCommand::WindowLevel(level));
+                }
+            });
+        });
+    }
+
+    fn main_area(&mut self, ui: &mut Ui) {
+        let mut retry = false;
+        let mut reset_filters = false;
+        match self.state.view() {
+            View::Results => return self.results_list(ui),
+            View::Loading => message(ui, "Loading words…", |ui| {
+                ui.spinner();
+            }),
+            View::Failed(error) => {
+                message(ui, "The word data could not be loaded.", |ui| {
+                    ui.label(error);
+                    retry = ui.button("Try again").clicked();
+                });
+            }
+            View::NoLetters => message(ui, "Type the letters in your hand.", |_| {}),
+            View::NoWords => message(ui, "No words can be spelled with these letters.", |_| {}),
+            View::AllFiltered => message(ui, "The filters hide every word.", |ui| {
+                reset_filters = ui.button("Reset filters").clicked();
+            }),
+        }
+        if retry {
+            self.start_loading(ui.ctx());
+        }
+        if reset_filters {
+            self.state.query.filters = Filters::default();
+            // The search runs at the start of the next frame.
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn results_list(&mut self, ui: &mut Ui) {
+        let show_damage = self.state.query.sort == Sort::Damage;
+        column_titles(ui, show_damage);
+
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if std::mem::take(&mut self.scroll_to_top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        let mut clicked = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let rows = &self.state.results().rows;
+        area.show_rows(ui, ROW_HEIGHT, rows.len(), |ui, visible| {
+            for row in &rows[visible] {
+                match *row {
+                    Row::Header { len, count } => header_row(ui, len, count),
+                    Row::Word(index) => {
+                        let word = &self.state.words()[index];
+                        let selected = self.state.selected() == Some(index);
+                        if word_row(ui, word, selected, show_damage) {
+                            clicked = Some(index);
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(index) = clicked {
+            self.state.toggle_selected(index);
+            // The details panel comes before the list, so it appears in the next frame.
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_loader();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+fn repeat_name(rule: RepeatRule) -> &'static str {
+    match rule {
+        RepeatRule::Any => "Any letters",
+        RepeatRule::NoRepeats => "No repeated letter",
+        RepeatRule::MustRepeat => "Must repeat a letter",
+    }
+}
+
+/// The game's own colour for each kind, taken from screenshots.
+fn kind_color(kind: Kind) -> Color32 {
+    match kind {
+        Kind::Tower => Color32::from_rgb(0xFF, 0x8E, 0x16),
+        Kind::Harvester => Color32::from_rgb(0xB3, 0xD2, 0x1C),
+        Kind::Mod => Color32::from_rgb(0xCD, 0x18, 0x63),
+    }
+}
+
+/// Draws a kind's shape as the game does: a dot for mods and a square for the rest.
+fn paint_marker(painter: &egui::Painter, center: egui::Pos2, kind: Kind) {
+    let color = kind_color(kind);
+    if kind == Kind::Mod {
+        painter.circle_filled(center, MARKER_SIZE / 2.0, color);
+    } else {
+        let square = egui::Rect::from_center_size(center, egui::Vec2::splat(MARKER_SIZE));
+        painter.rect_filled(square, 0.0, color);
+    }
+}
+
+/// A kind's shape as its own item in a row.
+fn marker(ui: &mut Ui, kind: Kind) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(MARKER_SIZE), Sense::hover());
+    paint_marker(ui.painter(), rect.center(), kind);
+}
+
+fn message(ui: &mut Ui, text: &str, extra: impl FnOnce(&mut Ui)) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(40.0);
+        ui.label(RichText::new(text).size(16.0));
+        ui.add_space(8.0);
+        extra(ui);
+    });
+}
+
+/// Column positions, measured from the edges of the list.
+struct Columns {
+    word: f32,
+    len: f32,
+    score: f32,
+    damage: f32,
+    kind: f32,
+}
+
+impl Columns {
+    fn new(rect: egui::Rect) -> Self {
+        // Leaves room for the scroll bar.
+        let right = rect.right() - 12.0;
+        Self {
+            word: rect.left() + 6.0,
+            len: right - 170.0,
+            score: right - 120.0,
+            damage: right - 70.0,
+            kind: right,
+        }
+    }
+}
+
+fn column_titles(ui: &mut Ui, show_damage: bool) {
+    let size = vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let columns = Columns::new(rect);
+    let color = ui.visuals().weak_text_color();
+    let title = |x: f32, align: Align2, text: &str| {
+        let font = FontId::proportional(12.0);
+        ui.painter()
+            .text(pos2(x, rect.center().y), align, text, font, color);
+    };
+    title(columns.word, Align2::LEFT_CENTER, "Word");
+    title(columns.len, Align2::RIGHT_CENTER, "Length");
+    title(columns.score, Align2::RIGHT_CENTER, "Score");
+    if show_damage {
+        title(columns.damage, Align2::RIGHT_CENTER, "Damage");
+    }
+    title(columns.kind, Align2::RIGHT_CENTER, "Kind");
+}
+
+fn header_row(ui: &mut Ui, len: usize, count: usize) {
+    let size = vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let text = format!("{len} letters ({count})");
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+    ui.painter()
+        .rect_filled(rect, 2.0, ui.visuals().faint_bg_color);
+    ui.painter().text(
+        pos2(Columns::new(rect).word, rect.center().y),
+        Align2::LEFT_CENTER,
+        &text,
+        FontId::proportional(13.0),
+        ui.visuals().strong_text_color(),
+    );
+}
+
+/// Draws one word. Returns whether it was clicked.
+fn word_row(ui: &mut Ui, word: &Word, selected: bool, show_damage: bool) -> bool {
+    let unit = &word.unit;
+    let size = vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        let cursed = if word.cursed { ", cursed" } else { "" };
+        let label = format!("{}, {}{cursed}", unit.word, kind_name(unit.kind));
+        WidgetInfo::selected(Role::Button, true, selected, label)
+    });
+
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, 2.0, visuals.selection.bg_fill);
+    } else if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 2.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    let color = if selected {
+        visuals.selection.stroke.color
+    } else {
+        visuals.text_color()
+    };
+    let columns = Columns::new(rect);
+    let text = |x: f32, align: Align2, text: String, size: f32, color: Color32| {
+        painter.text(
+            pos2(x, rect.center().y),
+            align,
+            text,
+            FontId::proportional(size),
+            color,
+        )
+    };
+
+    let drawn = text(
+        columns.word,
+        Align2::LEFT_CENTER,
+        unit.word.clone(),
+        15.0,
+        color,
+    );
+    let marker_x = drawn.right() + 6.0 + MARKER_SIZE / 2.0;
+    paint_marker(painter, pos2(marker_x, rect.center().y), unit.kind);
+    if word.cursed {
+        let tag = if selected {
+            color
+        } else {
+            visuals.error_fg_color
+        };
+        text(
+            marker_x + MARKER_SIZE / 2.0 + 6.0,
+            Align2::LEFT_CENTER,
+            "cursed".to_owned(),
+            11.0,
+            tag,
+        );
+    }
+    let right = |x: f32, value: String| text(x, Align2::RIGHT_CENTER, value, 13.0, color);
+    right(columns.len, unit.word.len().to_string());
+    right(columns.score, unit.scrabble.to_string());
+    if show_damage {
+        let damage = unit.damage.map_or("-".to_owned(), |d| d.to_string());
+        right(columns.damage, damage);
+    }
+    right(columns.kind, kind_name(unit.kind).to_owned());
+    response.clicked()
+}
+
+fn details_panel(ui: &mut Ui, word: &Word) {
+    ui.horizontal(|ui| {
+        ui.heading(&word.unit.word);
+        marker(ui, word.unit.kind);
+        ui.weak(kind_name(word.unit.kind));
+        if word.cursed {
+            ui.colored_label(ui.visuals().error_fg_color, "cursed");
+        }
+    });
+    // Two name-and-value pairs per line keep the panel short.
+    Grid::new("details")
+        .num_columns(4)
+        .spacing([12.0, 2.0])
+        .show(ui, |ui| {
+            for pair in details(&word.unit).chunks(2) {
+                for (name, value) in pair {
+                    ui.weak(name);
+                    ui.label(value);
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(4.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use tob_capture::{Event, RgbaImage, Status};
+
+    use super::*;
+    use crate::state::tests::ready;
+
+    fn app(hand: &str) -> App {
+        App {
+            state: ready(hand),
+            folder: PathBuf::new(),
+            loader: None,
+            game: Game::default(),
+            preview: None,
+            always_on_top: false,
+            focus_letters: true,
+            scroll_to_top: false,
+        }
+    }
+
+    /// Runs one frame without a window.
+    fn run(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(440.0, 680.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.show(ui));
+        // There is no graphics card to send these to.
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Times one frame, including turning shapes into triangles.
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> Duration {
+        let start = Instant::now();
+        let output = run(ctx, app, events);
+        let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
+        std::hint::black_box(shapes);
+        start.elapsed()
+    }
+
+    /// Every piece of text drawn, with where it is.
+    fn texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Clicks the first text equal to `label` and returns the output of the release frame.
+    fn click(ctx: &egui::Context, app: &mut App, label: &str) -> egui::FullOutput {
+        let drawn = texts(&run(ctx, app, vec![]));
+        let (_, rect) = drawn
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label:?} is not in {drawn:?}"));
+        let pos = rect.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+        run(ctx, app, vec![button(true)]);
+        run(ctx, app, vec![button(false)])
+    }
+
+    fn has_text(output: &egui::FullOutput, wanted: &str) -> bool {
+        texts(output).iter().any(|(text, _)| text == wanted)
+    }
+
+    #[test]
+    fn typing_in_the_window_updates_the_results() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        run(&ctx, &mut app, vec![]);
+        let output = run(&ctx, &mut app, vec![egui::Event::Text("retains".into())]);
+        assert_eq!(app.state.query.hand, "retains");
+        assert!(has_text(&output, "283 words, 7 letters"));
+    }
+
+    #[test]
+    fn always_on_top_can_be_turned_on_and_off() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        for level in [WindowLevel::AlwaysOnTop, WindowLevel::Normal] {
+            let output = click(&ctx, &mut app, "Always on top");
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(commands.contains(&ViewportCommand::WindowLevel(level)));
+        }
+    }
+
+    #[test]
+    fn clicking_a_word_shows_its_details() {
+        let ctx = egui::Context::default();
+        let mut app = app("retains");
+        click(&ctx, &mut app, "nastier");
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "Budget"));
+    }
+
+    #[test]
+    fn each_kind_has_its_own_marker() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        let count = |output: &egui::FullOutput, kind| {
+            let color = kind_color(kind);
+            let shapes = output.shapes.iter();
+            shapes
+                .filter(|clipped| match &clipped.shape {
+                    egui::Shape::Circle(dot) => kind == Kind::Mod && dot.fill == color,
+                    egui::Shape::Rect(square) => kind != Kind::Mod && square.fill == color,
+                    _ => false,
+                })
+                .count()
+        };
+        run(&ctx, &mut app, vec![]);
+        let empty = run(&ctx, &mut app, vec![]);
+        for kind in [Kind::Tower, Kind::Harvester, Kind::Mod] {
+            assert_eq!(count(&empty, kind), 1, "{kind:?} filter");
+        }
+        for kind in [Kind::Tower, Kind::Harvester, Kind::Mod] {
+            app.state.query.hand = "retains".to_owned();
+            let kinds = &mut app.state.query.filters.kinds;
+            kinds.tower = kind == Kind::Tower;
+            kinds.harvester = kind == Kind::Harvester;
+            kinds.mods = kind == Kind::Mod;
+            let output = run(&ctx, &mut app, vec![]);
+            for other in [Kind::Tower, Kind::Harvester, Kind::Mod] {
+                let marked = count(&output, other) > 1;
+                assert_eq!(marked, other == kind, "{other:?} while showing {kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cursed_words_are_marked() {
+        let ctx = egui::Context::default();
+        let mut app = app("goon");
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "cursed"));
+    }
+
+    #[test]
+    fn hidden_results_offer_a_filter_reset() {
+        let ctx = egui::Context::default();
+        let mut app = app("retains");
+        app.state.query.filters.min_len = 8;
+        click(&ctx, &mut app, "Reset filters");
+        assert!(has_text(
+            &run(&ctx, &mut app, vec![]),
+            "283 words, 7 letters"
+        ));
+    }
+
+    #[test]
+    fn a_failed_load_shows_the_reason_and_can_be_retried() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, PathBuf::from("no-such-folder"));
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "Loading words…"));
+
+        app.loader = None;
+        app.state.finish_loading(Err("bad file".to_owned()));
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "bad file"));
+        click(&ctx, &mut app, "Try again");
+        assert!(app.loader.is_some());
+        assert_eq!(app.state.view(), View::Loading);
+    }
+
+    #[test]
+    fn the_game_status_and_a_failed_save_are_shown() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        app.game.receive(Event::Status(Status::NotRunning));
+        assert!(has_text(&run(&ctx, &mut app, vec![]), "Game not running"));
+
+        click(&ctx, &mut app, "Save screenshot");
+        assert!(app.game.is_saving());
+        app.game.receive(Event::RequestFailed(Status::NotRunning));
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(
+            &output,
+            "No screenshot saved: the game is not running."
+        ));
+        assert!(!app.game.is_saving());
+    }
+
+    #[test]
+    fn the_preview_is_drawn_only_while_it_is_on() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        // A new panel only knows its size after one frame.
+        run(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Live preview");
+        app.game.receive(Event::Picture {
+            image: RgbaImage::new(1600, 900),
+            requested: false,
+        });
+        run(&ctx, &mut app, vec![]);
+        assert!(app.preview.is_some());
+        click(&ctx, &mut app, "Live preview");
+        run(&ctx, &mut app, vec![]);
+        assert!(app.preview.is_none());
+    }
+
+    /// Run with `cargo test --release -p tob-app -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn frame_times() {
+        const EVERY_LETTER: &str = "abcdefghijklmnopqrstuvwxyzaeiourstl";
+        let report = |name: &str, mut times: Vec<Duration>| {
+            times.sort();
+            let (median, worst) = (times[times.len() / 2], times[times.len() - 1]);
+            println!("{name}: median {median:.2?}, worst {worst:.2?}");
+        };
+        for sort in [Sort::Length, Sort::Scrabble, Sort::Damage] {
+            let ctx = egui::Context::default();
+            let mut app = app("");
+            app.state.query.sort = sort;
+            for _ in 0..5 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let typing = EVERY_LETTER
+                .chars()
+                .map(|c| frame(&ctx, &mut app, vec![egui::Event::Text(c.into())]))
+                .collect();
+            report(&format!("{sort:?}, typing"), typing);
+            println!("  {} words listed", app.state.results().shown);
+
+            let scrolling = (0..300)
+                .map(|_| {
+                    let wheel = egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -400.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    let pointer = egui::Event::PointerMoved(pos2(200.0, 400.0));
+                    frame(&ctx, &mut app, vec![pointer, wheel])
+                })
+                .collect();
+            report(&format!("{sort:?}, scrolling"), scrolling);
+        }
+    }
+}

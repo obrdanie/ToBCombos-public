@@ -1,0 +1,16 @@
+[package]
+name = "tob-app"
+description = "Desktop app that lists the words a Towers of Babble hand can spell"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tobcombos"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38.1"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+tob-capture = { path = "../capture" }
+tob-core = { path = "../core" }

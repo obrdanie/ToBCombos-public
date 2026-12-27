@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Reading pictures is very slow without optimization, and the tests read hundreds.
+[profile.dev.package]
+tob-vision = { opt-level = 2 }
+image = { opt-level = 2 }
+png = { opt-level = 2 }
+fdeflate = { opt-level = 2 }
+miniz_oxide = { opt-level = 2 }
