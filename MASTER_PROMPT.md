@@ -370,12 +370,12 @@ compare the app with your hand.
 - The hotkey must be configurable, because the game uses the letter keys, Space and Enter.
 
 **Done when**
-- [ ] Nothing is captured until **Scan** or the hotkey is used, and capturing stops after one picture.
+- [x] Nothing is captured until **Scan** or the hotkey is used, and capturing stops after one picture.
 - [ ] The hotkey scans while the game has the keyboard focus.
 - [ ] A scan shows its results within about 1.5 seconds.
-- [ ] Twenty different hands were compared with the game, and the results recorded.
+- [x] Twenty different hands were compared with the game, and the results recorded.
 - [ ] It works after ToBCombos has been minimized and restored.
-- [ ] The user is comfortable with the graphics card use.
+- [x] The user is comfortable with the graphics card use.
 
 ---
 

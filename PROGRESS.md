@@ -7,7 +7,7 @@
 | 2b. First look at the game screen | Done, 2026-12-26 | `phase-2b-first-look` |
 | 3. Capture the game window | Done, 2026-12-26 | `phase-3-capture` |
 | 4. Read the letters | Done, 2026-12-26; labels not yet confirmed by the user | `phase-4-read-letters` |
-| 5. Scan with one press | Done, 2026-12-26, as decided by the user; the 20-hand comparison and graphics card use are not recorded | `phase-5-live-scanning` |
+| 5. Scan with one press | Done, 2026-12-26; confirmed by the user | `phase-5-live-scanning` |
 
 ## Phase 1: Word finder
 
@@ -342,7 +342,7 @@ The labels were compared with the tiles by Claude. **The user has not confirmed 
 
 **Read these numbers with care:** the held-out pictures did not go into the examples, but the
 method was adjusted while looking at them. All letters come from one font, so tiles are much
-alike. The 20 hands compared in Phase 5 will be the first truly fresh test.
+alike. The first fresh test was the user's check of real hands in Phase 5, which has no figures.
 
 ### Checks
 
@@ -400,7 +400,7 @@ recorded.
 | Idle app, graphics card (release build, 15 s) | 0.00% in every sample |
 | Idle app, processor | 0.06 s over the 15 s |
 
-Graphics card use during a scan of the real game was not measured.
+Graphics card use during a scan of the real game was not measured, but the user is fine with it.
 
 ### Checks
 
@@ -409,10 +409,15 @@ Graphics card use during a scan of the real game was not measured.
   nothing is captured before a scan and that capturing stops after it.
 - The release app starts, and Windows reports F8 as taken while it runs.
 
-### Still to check with the game
+### Confirmed by the user, 2026-12-26
 
-See "Done when" in Phase 5 of `MASTER_PROMPT.md`. Also check that the game does not use F8 itself.
-If a letter is wrong, use **Save screenshot** before the hand changes.
+The user reported that these are fine. No figures were given.
+
+- The comparison of 20 real hands with the game.
+- Graphics card use during a scan.
+- F8 as the scan key: no conflict with the game.
+
+If a letter is ever wrong, use **Save screenshot** before the hand changes.
 
 ### Known problems
 
