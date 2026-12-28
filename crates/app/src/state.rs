@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use tob_core::{Combo, ComboOrder, Kind, LetterCounts, MAX_COMBO_LETTERS, Word, WordList};
 
+use crate::board::{Board, ModPlace};
 use crate::combos::{Progress, Search, Task};
 use crate::loader::{LoadFailure, LoadResult};
 use crate::query::{Filters, Found, Gain, Query, Results, Row, Sort};
@@ -43,7 +44,7 @@ pub struct MatchingMods {
     pub others: Vec<usize>,
 }
 
-/// What is listed. All but the last are about the hand.
+/// What is listed. The first three are about the hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
@@ -54,6 +55,8 @@ pub enum Tab {
     Letters,
     /// Any word of the game, whatever is in the hand.
     LookUp,
+    /// What the user has built.
+    Board,
 }
 
 pub struct State {
@@ -84,8 +87,24 @@ pub struct State {
     same_letters: Vec<usize>,
     /// The likely letters for each [`UNSURE`] in the hand, in order.
     unsure: Vec<Vec<char>>,
-    /// The words taken out of the hand since it was last scanned or edited, oldest first.
-    played: Vec<Played>,
+    board: Board,
+    /// What can be undone, oldest first.
+    steps: Vec<Step>,
+    /// Whether to ask where the last mod that is not placed went. It came with the last step.
+    asking: bool,
+}
+
+/// How many changes can be undone.
+const MAX_STEPS: usize = 100;
+
+/// A change to the board, and perhaps to the hand.
+struct Step {
+    /// What was done, for the user.
+    text: String,
+    /// The board before it.
+    board: Board,
+    /// Given if a word was taken out of the hand, until the hand is scanned or edited.
+    played: Option<Played>,
 }
 
 /// A word taken out of the hand, and the hand before that.
@@ -114,13 +133,15 @@ impl State {
             selected_found: None,
             same_letters: Vec::new(),
             unsure: Vec::new(),
-            played: Vec::new(),
+            board: Board::default(),
+            steps: Vec::new(),
+            asking: false,
         }
     }
 
     /// Shows letters read from the game.
     pub fn set_hand(&mut self, hand: &[Letter]) {
-        self.played.clear();
+        self.keep_hand();
         self.unsure.clear();
         self.with = None;
         self.query.hand.clear();
@@ -137,8 +158,7 @@ impl State {
 
     /// Call after the user edits the hand.
     pub fn hand_edited(&mut self) {
-        // Undoing would also throw away the edit.
-        self.played.clear();
+        self.keep_hand();
         // Once one is gone, it is not known which guesses belong to the others.
         if self.query.hand.matches(UNSURE).count() != self.unsure.len() {
             self.unsure.clear();
@@ -161,11 +181,22 @@ impl State {
                 .hand
                 .replace_range(at..end, letter.encode_utf8(&mut [0; 4]));
             self.unsure.remove(index);
-            self.played.clear();
+            self.keep_hand();
         }
     }
 
-    /// Takes the selected word's letters out of the hand, if they are all in it.
+    /// Lets undoing change only the board from now on. The hand was scanned or edited, and that
+    /// would be thrown away too.
+    fn keep_hand(&mut self) {
+        for step in &mut self.steps {
+            if let Some(played) = step.played.take() {
+                step.text = added(&played.word);
+            }
+        }
+    }
+
+    /// Takes the selected word's letters out of the hand, if they are all in it, and adds the word
+    /// to the board.
     pub fn play_selected(&mut self) {
         let Some(word) = self.selected_word() else {
             return;
@@ -173,7 +204,7 @@ impl State {
         if !word.letters.fits_in(&self.hand_letters()) {
             return;
         }
-        let word = word.unit.word.clone();
+        let (word, kind) = (word.unit.word.clone(), word.unit.kind);
         if self.with == self.selected() {
             self.with = None;
         }
@@ -181,24 +212,131 @@ impl State {
         let used = letters_used(hand, &word);
         let left = hand.chars().zip(used).filter(|(_, used)| !used);
         let left = left.map(|(letter, _)| letter).collect();
-        self.played.push(Played {
-            word,
+        let played = Played {
+            word: word.clone(),
             hand: std::mem::replace(&mut self.query.hand, left),
             unsure: self.unsure.clone(),
-        });
+        };
+        self.begin_step(format!("Played {}", word.to_uppercase()), Some(played));
+        self.add_to_board(word, kind);
     }
 
-    /// The word that [`Self::undo_play`] would put back.
-    pub fn last_played(&self) -> Option<&str> {
-        self.played.last().map(|played| played.word.as_str())
-    }
-
-    /// Gives back the hand from before the last word was played.
-    pub fn undo_play(&mut self) {
-        if let Some(played) = self.played.pop() {
-            self.query.hand = played.hand;
-            self.unsure = played.unsure;
+    /// Adds the selected word to the board and leaves the hand as it is.
+    pub fn add_selected_to_board(&mut self) {
+        if let Some(word) = self.selected_word() {
+            let (word, kind) = (word.unit.word.clone(), word.unit.kind);
+            self.begin_step(added(&word), None);
+            self.add_to_board(word, kind);
         }
+    }
+
+    /// Part of a step that has begun.
+    fn add_to_board(&mut self, word: String, kind: Kind) {
+        self.board.add(word, kind);
+        self.asking = kind == Kind::Mod && !self.board.buildings.is_empty();
+    }
+
+    /// Call before changing the board.
+    fn begin_step(&mut self, text: String, played: Option<Played>) {
+        if self.steps.len() == MAX_STEPS {
+            self.steps.remove(0);
+        }
+        self.steps.push(Step {
+            text,
+            board: self.board.clone(),
+            played,
+        });
+        self.asking = false;
+    }
+
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// Uses the board from the last time the app ran.
+    pub fn restore_board(&mut self, board: Board) {
+        self.board = board;
+    }
+
+    /// The mod just added, if it is to be asked which building it is on.
+    pub fn asked_mod(&self) -> Option<&str> {
+        let last = self.board.not_placed.last();
+        last.filter(|_| self.asking).map(String::as_str)
+    }
+
+    /// Answers the question about [`Self::asked_mod`]. `None` leaves it among those not placed.
+    pub fn answer(&mut self, building: Option<usize>) {
+        // It belongs to the step that added the mod, so one undo takes back both.
+        if std::mem::take(&mut self.asking)
+            && let Some(building) = building.and_then(|at| self.board.buildings.get_mut(at))
+            && let Some(word) = self.board.not_placed.pop()
+        {
+            building.mods.push(word);
+        }
+    }
+
+    /// Puts a mod on a building, from wherever it is.
+    pub fn move_mod(&mut self, place: ModPlace, building: usize) {
+        let Some(word) = self.board.mod_at(place) else {
+            return;
+        };
+        if building >= self.board.buildings.len() || place.building == Some(building) {
+            return;
+        }
+        let name = self.board.name(building);
+        self.begin_step(format!("Put {} on {name}", word.to_uppercase()), None);
+        if let Some(word) = self.board.take_mod(place) {
+            self.board.buildings[building].mods.push(word);
+        }
+    }
+
+    pub fn remove_mod(&mut self, place: ModPlace) {
+        if let Some(word) = self.board.mod_at(place) {
+            self.begin_step(format!("Removed {}", word.to_uppercase()), None);
+            self.board.take_mod(place);
+        }
+    }
+
+    /// Removes a building and the mods on it.
+    pub fn remove_building(&mut self, building: usize) {
+        if building < self.board.buildings.len() {
+            self.begin_step(format!("Removed {}", self.board.name(building)), None);
+            self.board.buildings.remove(building);
+        }
+    }
+
+    pub fn clear_board(&mut self) {
+        if !self.board.is_empty() {
+            self.begin_step("Cleared the board".to_owned(), None);
+            self.board = Board::default();
+        }
+    }
+
+    /// The word that [`Self::undo`] would put back into the hand.
+    pub fn last_played(&self) -> Option<&str> {
+        let played = self.steps.last()?.played.as_ref();
+        played.map(|played| played.word.as_str())
+    }
+
+    /// What [`Self::undo`] would take back.
+    pub fn last_step(&self) -> Option<&str> {
+        self.steps.last().map(|step| step.text.as_str())
+    }
+
+    /// Gives back the board from before the last change, and the hand if a word was played. Returns
+    /// whether the hand changed.
+    pub fn undo(&mut self) -> bool {
+        let Some(step) = self.steps.pop() else {
+            return false;
+        };
+        self.board = step.board;
+        self.asking = false;
+        let Some(played) = step.played else {
+            return false;
+        };
+        self.query.hand = played.hand;
+        self.unsure = played.unsure;
+        true
     }
 
     pub fn start_loading(&mut self) {
@@ -251,7 +389,7 @@ impl State {
             return false;
         };
         match self.tab {
-            Tab::Words => {}
+            Tab::Words | Tab::Board => {}
             Tab::Letters => {
                 self.gains.get_or_insert_with(|| self.query.gains(list));
             }
@@ -361,6 +499,7 @@ impl State {
         match &self.data {
             Data::Loading => View::Loading,
             Data::Failed(failure) => View::Failed(failure),
+            Data::Ready(_) if self.tab == Tab::Board => View::Results,
             Data::Ready(_) if self.tab != Tab::LookUp && self.letter_count() == 0 => {
                 View::NoLetters
             }
@@ -396,10 +535,11 @@ impl State {
         self.hand_letters().total()
     }
 
-    /// The selected word. The look-up tab has its own.
+    /// The selected word. The look-up tab has its own, and the board has none.
     pub fn selected(&self) -> Option<usize> {
         match self.tab {
             Tab::LookUp => self.selected_found,
+            Tab::Board => None,
             _ => self.selected,
         }
     }
@@ -443,6 +583,10 @@ impl State {
         self.selected = selected;
         self.find_same_letters();
     }
+}
+
+fn added(word: &str) -> String {
+    format!("Added {} to My board", word.to_uppercase())
 }
 
 fn listed_words(results: &Results) -> impl Iterator<Item = usize> {
@@ -638,15 +782,15 @@ pub mod tests {
         assert_eq!(state.query.hand, "?");
         assert_eq!(state.view(), View::NoLetters);
 
-        state.undo_play();
+        state.undo();
         assert_eq!(state.query.hand, "?CAT");
-        state.undo_play();
+        state.undo();
         state.refresh();
         assert_eq!(state.query.hand, "RET?AINSCAT");
         assert_eq!(state.unsure(), [vec!['O', 'Q']]);
         assert_eq!(*state.results(), before);
         assert_eq!(state.last_played(), None);
-        state.undo_play();
+        state.undo();
         assert_eq!(state.query.hand, "RET?AINSCAT");
     }
 
@@ -657,7 +801,7 @@ pub mod tests {
         state.play_selected();
         state.refresh();
         assert_eq!(state.letter_count(), 1);
-        state.undo_play();
+        state.undo();
         assert_eq!(state.query.hand, " re-TaIns  x");
     }
 
@@ -931,5 +1075,137 @@ pub mod tests {
         state.query.hand.push('x');
         state.hand_edited();
         assert_eq!(state.last_played(), None);
+    }
+
+    /// Adds a word to the board through Look up.
+    pub fn add(state: &mut State, word: &str) {
+        look_up(state, word);
+        if state.selected_word().is_none_or(|w| w.unit.word != word) {
+            select(state, word);
+        }
+        state.add_selected_to_board();
+    }
+
+    /// Each building with its mods, then the mods that are not placed.
+    fn board(state: &State) -> Vec<String> {
+        let board = state.board();
+        let buildings = board.buildings.iter().enumerate();
+        let mut all: Vec<_> = buildings
+            .map(|(at, building)| format!("{}: {}", board.name(at), building.mods.join(" ")))
+            .collect();
+        all.push(board.not_placed.join(" "));
+        all
+    }
+
+    #[test]
+    fn playing_a_word_and_undoing_gives_back_the_same_hand_and_board() {
+        let mut state = ready("castlebouncy");
+        add(&mut state, "ere");
+        let before = state.board().clone();
+        state.tab = Tab::Words;
+        select(&mut state, "castle");
+        state.play_selected();
+        state.refresh();
+        assert_eq!(board(&state), ["ERE: ", "CASTLE: ", ""]);
+        // Buildings need no question.
+        assert_eq!(state.asked_mod(), None);
+
+        select(&mut state, "bouncy");
+        state.play_selected();
+        assert_eq!(state.asked_mod(), Some("bouncy"));
+        state.answer(Some(1));
+        assert_eq!(state.asked_mod(), None);
+        assert_eq!(board(&state), ["ERE: ", "CASTLE: bouncy", ""]);
+
+        // One undo takes back the mod and where it went.
+        assert!(state.undo());
+        assert_eq!(board(&state), ["ERE: ", "CASTLE: ", ""]);
+        assert_eq!(state.query.hand, "bouncy");
+        assert!(state.undo());
+        assert_eq!(state.query.hand, "castlebouncy");
+        assert_eq!(*state.board(), before);
+    }
+
+    #[test]
+    fn a_mod_can_be_placed_later_and_moved() {
+        let mut state = ready("");
+        // Without buildings there is nothing to ask.
+        add(&mut state, "bouncy");
+        assert_eq!(state.asked_mod(), None);
+        add(&mut state, "ere");
+        add(&mut state, "ere");
+        add(&mut state, "dense");
+        assert_eq!(state.asked_mod(), Some("dense"));
+        state.answer(None);
+        assert_eq!(board(&state), ["ERE (1): ", "ERE (2): ", "bouncy dense"]);
+
+        let place = |building, index| ModPlace { building, index };
+        state.move_mod(place(None, 1), 1);
+        assert_eq!(state.last_step(), Some("Put DENSE on ERE (2)"));
+        state.move_mod(place(None, 0), 1);
+        state.move_mod(place(Some(1), 0), 0);
+        assert_eq!(board(&state), ["ERE (1): dense", "ERE (2): bouncy", ""]);
+        // Neither of these is a change.
+        state.move_mod(place(Some(1), 0), 1);
+        state.move_mod(place(Some(1), 0), 2);
+        assert_eq!(state.last_step(), Some("Put DENSE on ERE (1)"));
+
+        state.remove_mod(place(Some(1), 0));
+        assert_eq!(board(&state), ["ERE (1): dense", "ERE (2): ", ""]);
+        state.undo();
+        state.undo();
+        assert_eq!(board(&state), ["ERE (1): ", "ERE (2): dense bouncy", ""]);
+    }
+
+    #[test]
+    fn removing_and_clearing_can_be_undone() {
+        let mut state = ready("");
+        for word in ["ere", "ere", "bouncy"] {
+            add(&mut state, word);
+        }
+        state.answer(Some(0));
+        let full = board(&state);
+        // Only one of the two goes, with its mods.
+        state.remove_building(0);
+        assert_eq!(board(&state), ["ERE: ", ""]);
+        state.clear_board();
+        assert!(state.board().is_empty());
+        // There is nothing left to clear, so this is not a change.
+        state.clear_board();
+        assert!(!state.undo());
+        assert_eq!(board(&state), ["ERE: ", ""]);
+        state.undo();
+        assert_eq!(board(&state), full);
+    }
+
+    #[test]
+    fn a_scan_leaves_the_board_and_a_question_alone() {
+        let mut state = ready("bouncycat");
+        add(&mut state, "castle");
+        state.tab = Tab::Words;
+        select(&mut state, "bouncy");
+        state.play_selected();
+        state.set_hand(&[Letter::Sure('A')]);
+        assert_eq!(state.asked_mod(), Some("bouncy"));
+        state.answer(Some(0));
+        assert_eq!(board(&state), ["CASTLE: bouncy", ""]);
+
+        // The new hand stays, but the word can still be taken off the board.
+        assert_eq!(state.last_step(), Some("Added BOUNCY to My board"));
+        assert!(!state.undo());
+        assert_eq!(state.query.hand, "A");
+        assert_eq!(board(&state), ["CASTLE: ", ""]);
+    }
+
+    #[test]
+    fn only_so_many_changes_are_kept() {
+        let mut state = ready("");
+        for _ in 0..MAX_STEPS + 5 {
+            add(&mut state, "ere");
+        }
+        for _ in 0..MAX_STEPS + 5 {
+            state.undo();
+        }
+        assert_eq!(state.board().buildings.len(), 5);
     }
 }

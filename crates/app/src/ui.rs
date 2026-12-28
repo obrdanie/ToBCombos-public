@@ -16,6 +16,7 @@ use tob_core::{
     Resource, Unit, Word,
 };
 
+use crate::board::{Board, ModPlace};
 use crate::combos::{self, Progress};
 use crate::details::{Trait, details, effect_name, effects, kind_name, summary};
 use crate::files::{Files, open_folder};
@@ -47,6 +48,10 @@ const COMBO_ORDER_WIDTH: f32 = 140.0;
 const ROW_HEIGHT: f32 = 28.0;
 /// Height of a row that also says which letters are missing, on a second line.
 const TALL_ROW_HEIGHT: f32 = 40.0;
+/// The width of the most buttons that a word's details can have next to each other.
+const THREE_BUTTONS: f32 = 270.0;
+/// From this width, there is room for the full names of all tabs.
+const FULL_TAB_NAMES: f32 = 400.0;
 const HEADING_HEIGHT: f32 = 36.0;
 /// How much higher the first word is, which is drawn larger.
 const BEST_EXTRA: f32 = 18.0;
@@ -114,6 +119,7 @@ impl App {
         state.query.sort = saved.sort;
         state.combo_order = saved.combo_order;
         state.query.filters = saved.filters.clone();
+        state.restore_board(saved.board.clone());
         let mut app = Self {
             state,
             places: Places {
@@ -187,6 +193,7 @@ impl App {
             filters: self.state.query.filters.clone(),
             words_folder: self.places.chosen.clone(),
             window: self.window,
+            board: self.state.board().clone(),
         }
     }
 
@@ -371,6 +378,7 @@ impl App {
         }
         self.unsure_row(ui);
         self.undo_row(ui);
+        self.mod_question(ui);
         if self.hotkey.is_choosing() {
             ui.colored_label(AMBER, "Press the new scan key…");
         }
@@ -481,20 +489,69 @@ impl App {
         }
     }
 
-    /// Offers to put back the last word played.
+    /// Offers to take back the last change. One of only the board is offered where the board is
+    /// changed.
     fn undo_row(&mut self, ui: &mut Ui) {
-        let Some(word) = self.state.last_played() else {
+        let on_board = matches!(self.state.tab, Tab::LookUp | Tab::Board);
+        if !on_board && self.state.last_played().is_none() {
+            return;
+        }
+        let Some(text) = self.state.last_step().map(str::to_owned) else {
             return;
         };
-        let text = format!("Played {}", word.to_uppercase());
         let mut undo = false;
         ui.horizontal(|ui| {
             ui.weak(text);
             undo = quiet_button(ui, "Undo").clicked();
         });
         if undo {
-            self.state.undo_play();
-            self.hand_replaced(ui);
+            if self.state.undo() {
+                self.hand_replaced(ui);
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Asks which building the mod just added is on.
+    fn mod_question(&mut self, ui: &mut Ui) {
+        let Some(word) = self.state.asked_mod() else {
+            return;
+        };
+        let mut answer = None;
+        ui.horizontal(|ui| {
+            let text = format!("Which building is {} on?", word.to_uppercase());
+            ui.colored_label(AMBER, text);
+            let skip = quiet_button(ui, "Skip");
+            let hint = "Keeps it under \"Not placed\" on My board.";
+            if skip.on_hover_text(hint).clicked() {
+                answer = Some(None);
+            }
+        });
+        let board = self.state.board();
+        // Two lines. The rest scrolls, so that the list keeps its place.
+        let height = 2.0 * CONTROL + ui.spacing().item_spacing.y;
+        ScrollArea::vertical()
+            .id_salt("which building")
+            .max_height(height)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    // The newest is the likeliest.
+                    for index in (0..board.buildings.len()).rev() {
+                        let button = ui.button(board.name(index));
+                        let mods = &board.buildings[index].mods;
+                        let button = match mods.is_empty() {
+                            true => button,
+                            false => button.on_hover_text(mods.join(", ")),
+                        };
+                        if button.clicked() {
+                            answer = Some(Some(index));
+                        }
+                    }
+                });
+            });
+        if let Some(building) = answer {
+            self.state.answer(building);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -555,6 +612,8 @@ impl App {
                 self.word_controls(ui, false);
                 self.look_up_note(ui);
             }
+            // The rest is about lists of words.
+            Tab::Board => return self.board_controls(ui),
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -590,8 +649,13 @@ impl App {
         let before = self.state.tab;
         ui.horizontal(|ui| {
             // All of them must fit in the smallest window.
-            ui.spacing_mut().item_spacing.x = 18.0;
+            let full = ui.available_width() >= FULL_TAB_NAMES;
+            ui.spacing_mut().item_spacing.x = if full { 16.0 } else { 12.0 };
             for (choice, name) in TABS {
+                let name = match choice {
+                    Tab::Letters if !full => "+1 letter",
+                    _ => name,
+                };
                 if tab(ui, name, before == choice).clicked() {
                     self.state.tab = choice;
                 }
@@ -908,6 +972,9 @@ impl App {
             // The filters are taller, and would push the stats out of view.
             if self.state.selected_word().is_some() {
                 self.word_details(ui);
+            } else if self.state.tab == Tab::Board {
+                ui.label(RichText::new("Word stats").font(bold(WORD)));
+                ui.weak("Find a word in Look up to see its stats.");
             } else {
                 ui.label(RichText::new("Word stats").font(bold(WORD)));
                 ui.weak("Click a word to see its damage, range, health and more.");
@@ -926,12 +993,20 @@ impl App {
         };
         ui.set_opacity(entrance(ui.ctx(), self.selected_since, 0.0));
         let (mut close, mut play, mut combine) = (false, false, false);
+        let mut add = false;
         let mut other = None;
         let mut clicked = None;
         let mut mod_letters = None;
         let looking_up = self.state.tab == Tab::LookUp;
         let hand = self.state.hand_letters();
         let missing = word.letters.missing_from(&hand);
+        // Next to the other buttons if there is room, or else below them.
+        let mut add_button = looking_up.then_some(|ui: &mut Ui| {
+            let hint =
+                "For a building or mod that is already in the game. Your hand stays as it is.";
+            let button = ui.button("Add to board").on_hover_text(hint);
+            button.clicked()
+        });
         ui.horizontal(|ui| {
             let tiles = ui.available_width() - 68.0;
             word_tiles(ui, &word.unit.word, tiles);
@@ -948,10 +1023,17 @@ impl App {
             }
             // The rest is only for words that the hand can spell.
             if missing.total() > 0 {
+                if let Some(add_button) = add_button.take() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        add = add_button(ui);
+                    });
+                }
                 return;
             }
+            let has_room = ui.available_width() >= THREE_BUTTONS;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hint = "Takes these letters out of the hand here. Nothing happens in the game.";
+                let hint = "Takes these letters out of the hand here and adds the word to My board. \
+                            Nothing happens in the game.";
                 let button = ui.button("Played it").on_hover_text(hint);
                 play = button.clicked();
                 let is_shown = self.state.tab == Tab::Combos
@@ -962,8 +1044,14 @@ impl App {
                         .on_hover_text("Find combos with this word.");
                     combine = button.clicked();
                 }
+                if has_room && let Some(add_button) = add_button.take() {
+                    add = add_button(ui);
+                }
             });
         });
+        if let Some(add_button) = add_button {
+            add = add_button(ui);
+        }
         if missing.total() > 0 && hand.total() > 0 {
             ui.weak(format!("Your hand {}.", needs(&missing)));
         }
@@ -1039,6 +1127,11 @@ impl App {
         if play {
             self.state.play_selected();
             self.hand_replaced(ui);
+        }
+        if add {
+            self.state.add_selected_to_board();
+            // What was added is said above.
+            ui.ctx().request_repaint();
         }
         if close && let Some(index) = self.state.selected() {
             self.state.toggle_selected(index);
@@ -1128,6 +1221,7 @@ impl App {
                     });
                 }
                 Tab::Combos => return self.combos_list(ui),
+                Tab::Board => return self.board_list(ui),
                 Tab::Letters => {
                     let title = "No single letter adds a word";
                     message(ui, Art::Nothing, title, |_| {});
@@ -1244,6 +1338,79 @@ impl App {
             self.selected_since = ui.input(|input| input.time);
             self.show_combo = Some((combo, 1));
             // The details come before the list.
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn board_controls(&mut self, ui: &mut Ui) {
+        let board = self.state.board();
+        let count = board.buildings.len();
+        let empty = board.is_empty();
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            let plural = if count == 1 { "" } else { "s" };
+            let text = format!("{count} building{plural}");
+            ui.label(RichText::new(text).font(bold(TITLE)));
+            if !empty {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let hint = "For a new level. It can be undone.";
+                    let button = quiet_button(ui, "Clear board");
+                    clear = button.on_hover_text(hint).clicked();
+                });
+            }
+        });
+        let note = "Only what you noted here, not read from the game.";
+        ui.label(RichText::new(note).size(SMALL).color(MUTED));
+        if clear {
+            self.state.clear_board();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// What the user has built, with the mods on each building.
+    fn board_list(&mut self, ui: &mut Ui) {
+        let board = self.state.board();
+        if board.is_empty() {
+            message(ui, Art::Waiting, "Nothing on your board yet", |ui| {
+                ui.weak("Words you mark with \"Played it\" are listed here.");
+                ui.weak("You can also add any word in Look up.");
+            });
+            return;
+        }
+        let mut change = None;
+        ScrollArea::vertical()
+            .id_salt("board")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                if !board.not_placed.is_empty() {
+                    let count = board.not_placed.len();
+                    let plural = if count == 1 { "" } else { "s" };
+                    board_heading(ui, "Not placed", &format!("{count} mod{plural}"));
+                    board_row().show(ui, |ui| board_mods(ui, board, None, &mut change));
+                }
+                for (harvester, title) in [(false, "Towers"), (true, "Harvesters")] {
+                    let of_kind = || {
+                        let all = board.buildings.iter().enumerate();
+                        all.filter(move |(_, building)| building.harvester == harvester)
+                    };
+                    let count = of_kind().count();
+                    if count == 0 {
+                        continue;
+                    }
+                    board_heading(ui, title, &count.to_string());
+                    for (index, _) in of_kind() {
+                        board_row().show(ui, |ui| building_row(ui, board, index, &mut change));
+                    }
+                }
+                ui.add_space(8.0);
+            });
+        if let Some(change) = change {
+            match change {
+                BoardChange::RemoveBuilding(building) => self.state.remove_building(building),
+                BoardChange::RemoveMod(place) => self.state.remove_mod(place),
+                BoardChange::MoveMod(place, building) => self.state.move_mod(place, building),
+            }
+            // What can be undone is above the list.
             ui.ctx().request_repaint();
         }
     }
@@ -1457,11 +1624,12 @@ fn scan_problem(scan: &ScanState) -> Option<String> {
     scan.problem.as_ref().map(|problem| problem.text() + kept)
 }
 
-const TABS: [(Tab, &str); 4] = [
+const TABS: [(Tab, &str); 5] = [
     (Tab::Words, "Words"),
     (Tab::Combos, "Combos"),
     (Tab::Letters, "One more letter"),
     (Tab::LookUp, "Look up"),
+    (Tab::Board, "My board"),
 ];
 
 const COMBO_ORDERS: [(ComboOrder, &str); 2] = [
@@ -1620,6 +1788,94 @@ fn matching_mods(
     ui.label(RichText::new(note).size(SMALL).color(MUTED));
     ui.add_space(4.0);
     letters
+}
+
+/// What was clicked in the board's list.
+enum BoardChange {
+    RemoveBuilding(usize),
+    RemoveMod(ModPlace),
+    MoveMod(ModPlace, usize),
+}
+
+fn board_heading(ui: &mut Ui, text: &str, amount: &str) {
+    let size = vec2(ui.available_width(), HEADING_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    heading_row(ui, ui.painter(), rect, text, amount);
+}
+
+fn board_row() -> Frame {
+    Frame::new().inner_margin(Margin::symmetric(EDGE as i8, 0))
+}
+
+/// A building's name and its mods below it.
+fn building_row(ui: &mut Ui, board: &Board, index: usize, change: &mut Option<BoardChange>) {
+    let building = &board.buildings[index];
+    let kind = if building.harvester {
+        Kind::Harvester
+    } else {
+        Kind::Tower
+    };
+    let name = board.name(index);
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(vec2(MARKER_SIZE, MARKER_SIZE), Sense::hover());
+        paint_marker(ui.painter(), dot.center(), kind);
+        ui.label(RichText::new(&name).font(bold(WORD)));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let remove = quiet_button(ui, "Remove");
+            let label = format!("Remove {name}");
+            remove.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            let hint = "Takes it off this list, with its mods. Nothing happens in the game.";
+            if remove.on_hover_text(hint).clicked() {
+                *change = Some(BoardChange::RemoveBuilding(index));
+            }
+        });
+    });
+    if building.mods.is_empty() {
+        // There may be some in the game.
+        ui.label(RichText::new("No mods noted").size(SMALL).color(MUTED));
+    } else {
+        board_mods(ui, board, Some(index), change);
+    }
+    ui.add_space(4.0);
+}
+
+/// The mods on a building, or those that are not placed. Each opens a menu.
+fn board_mods(
+    ui: &mut Ui,
+    board: &Board,
+    building: Option<usize>,
+    change: &mut Option<BoardChange>,
+) {
+    let mods = match building {
+        Some(building) => &board.buildings[building].mods,
+        None => &board.not_placed,
+    };
+    ui.horizontal_wrapped(|ui| {
+        for (index, word) in mods.iter().enumerate() {
+            let place = ModPlace { building, index };
+            let hint = "Click to put it on a building or to remove it.";
+            let (button, _) = MenuButton::new(word).ui(ui, |ui| {
+                if ui.button("Remove mod").clicked() {
+                    *change = Some(BoardChange::RemoveMod(place));
+                }
+                let others = (0..board.buildings.len()).filter(|&at| Some(at) != building);
+                let mut others = others.rev().peekable();
+                if others.peek().is_none() {
+                    return;
+                }
+                ui.separator();
+                ui.weak("Put it on");
+                ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    for other in others {
+                        if ui.button(board.name(other)).clicked() {
+                            *change = Some(BoardChange::MoveMod(place, other));
+                        }
+                    }
+                });
+            });
+            button.on_hover_text(hint);
+        }
+    });
 }
 
 /// Puts lines of mods close together. They cannot be clicked, so they need no room for that.
@@ -3155,7 +3411,9 @@ mod tests {
                         app.state.query.sort = sort;
                         run(&ctx, &mut app, vec![]);
                         let drawn = texts(&run(&ctx, &mut app, vec![]));
-                        for (_, name) in TABS {
+                        for (tab, name) in TABS {
+                            let short = tab == Tab::Letters && width - 2.0 * EDGE < FULL_TAB_NAMES;
+                            let name = if short { "+1 letter" } else { name };
                             assert!(drawn.iter().any(|(text, _)| text == name));
                         }
                         let top = drawn.iter().find(|(text, _)| text == "Words").unwrap();
@@ -3269,6 +3527,141 @@ mod tests {
                 assert_eq!(app.state.look_up, word);
             }
             report(&format!("{sort:?}, typing"), typing);
+        }
+    }
+
+    #[test]
+    fn a_mod_is_played_onto_a_building_with_buttons() {
+        let ctx = egui::Context::default();
+        // In capitals, so that the hand is not clicked instead of a word.
+        let mut app = app("CASTLEBOUNCY");
+        app.state.query.filters.starts_with = "castle".to_owned();
+        click(&ctx, &mut app, "castle");
+        // The details only have their full height in the second frame.
+        run(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Played it");
+        app.state.query.filters.starts_with = "bouncy".to_owned();
+        click(&ctx, &mut app, "bouncy");
+        run(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Played it");
+        // The panel only has its full height in the second frame, which must come by itself.
+        let output = run(&ctx, &mut app, vec![]);
+        let root = &output.viewport_output[&egui::ViewportId::ROOT];
+        assert_eq!(root.repaint_delay, Duration::ZERO);
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(&output, "Which building is BOUNCY on?"));
+        click(&ctx, &mut app, "CASTLE");
+        assert_eq!(app.state.board().buildings[0].mods, ["bouncy"]);
+        assert_eq!(app.settings().board, *app.state.board());
+
+        click(&ctx, &mut app, "My board");
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(&output, "1 building") && has_text(&output, "bouncy"));
+        click(&ctx, &mut app, "bouncy");
+        click(&ctx, &mut app, "Remove mod");
+        click(&ctx, &mut app, "Clear board");
+        let empty = "Nothing on your board yet";
+        assert!(has_text(&run(&ctx, &mut app, vec![]), empty));
+        for _ in 0..4 {
+            click(&ctx, &mut app, "Undo");
+        }
+        assert!(app.state.board().is_empty());
+        assert_eq!(app.state.query.hand, "CASTLEBOUNCY");
+    }
+
+    #[test]
+    fn a_word_can_be_added_to_the_board_without_a_hand() {
+        let ctx = egui::Context::default();
+        let mut app = app("");
+        for _ in 0..2 {
+            app.state.tab = Tab::LookUp;
+            // In capitals, so that the text field is not clicked instead of the word.
+            app.state.look_up = "CASTLE".to_owned();
+            run(&ctx, &mut app, vec![]);
+            if app.state.selected().is_none() {
+                click(&ctx, &mut app, "castle");
+            }
+            run(&ctx, &mut app, vec![]);
+            click(&ctx, &mut app, "Add to board");
+        }
+        assert!(has_text(
+            &run(&ctx, &mut app, vec![]),
+            "Added CASTLE to My board"
+        ));
+        click(&ctx, &mut app, "My board");
+        let output = run(&ctx, &mut app, vec![]);
+        for text in ["2 buildings", "CASTLE (1)", "CASTLE (2)", "No mods noted"] {
+            assert!(has_text(&output, text), "{text}");
+        }
+    }
+
+    #[test]
+    fn all_tabs_fit_at_any_width() {
+        for width in [360.0, 400.0, 431.0, 432.0, 440.0, 760.0] {
+            let ctx = egui::Context::default();
+            let mut app = app("");
+            app.window = window(width, 480.0);
+            run(&ctx, &mut app, vec![]);
+            let drawn = texts(&run(&ctx, &mut app, vec![]));
+            let (_, last) = drawn.iter().find(|(text, _)| text == "My board").unwrap();
+            // In a wide window, the panel at the side takes some of the width.
+            let limit = if width >= WIDE { width - 300.0 } else { width };
+            assert!(last.right() <= limit - EDGE + 1.0, "{width}: {last:?}");
+        }
+    }
+
+    #[test]
+    fn the_board_fits_in_the_smallest_window() {
+        for width in [360.0, 440.0, 700.0] {
+            let ctx = egui::Context::default();
+            let mut app = app("");
+            app.window = window(width, 900.0);
+            let mut board = Board::default();
+            for _ in 0..2 {
+                board.add("unselfconscious".to_owned(), Kind::Tower);
+                board.add("ere".to_owned(), Kind::Harvester);
+                board.add("psychophysicist".to_owned(), Kind::Mod);
+            }
+            for _ in 0..6 {
+                board.buildings[0].mods.push("bouncy".to_owned());
+            }
+            app.state.restore_board(board);
+            app.state.tab = Tab::Board;
+            run(&ctx, &mut app, vec![]);
+            let output = run(&ctx, &mut app, vec![]);
+            assert!(has_text(&output, "UNSELFCONSCIOUS (2)"));
+            let drawn = texts(&output).into_iter();
+            assert_apart(
+                &drawn
+                    .filter(|(text, _)| !text.is_empty())
+                    .collect::<Vec<_>>(),
+                width,
+            );
+        }
+    }
+
+    #[test]
+    fn the_buttons_of_a_looked_up_word_fit() {
+        for width in [360.0, 400.0, 420.0, 440.0, 460.0, 500.0, 700.0] {
+            for kind in [Kind::Tower, Kind::Harvester, Kind::Mod] {
+                // A cursed one has the longest line, if there is one of this kind.
+                let words = LIST.words().iter().filter(|word| word.unit.kind == kind);
+                let word = words.max_by_key(|word| word.cursed).unwrap();
+                let word = word.unit.word.as_str();
+                let ctx = egui::Context::default();
+                let mut app = looking_up(word, &word.to_uppercase());
+                app.window = window(width, 900.0);
+                click(&ctx, &mut app, word);
+                run(&ctx, &mut app, vec![]);
+                let drawn = texts(&run(&ctx, &mut app, vec![]));
+                let place = |name| drawn.iter().find(|(text, _)| text == name).unwrap().1;
+                let close = place("Close").top();
+                let last = place("Add to board").bottom();
+                let shown = drawn.iter().filter(|(text, place)| {
+                    !text.is_empty() && place.top() >= close && place.bottom() <= last + 4.0
+                });
+                assert_apart(&shown.cloned().collect::<Vec<_>>(), width);
+            }
         }
     }
 }
