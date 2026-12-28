@@ -13,7 +13,7 @@ use eframe::egui::{
 };
 use tob_core::{
     Combo, ComboOrder, Effect, Kind, LetterCounts, MAX_COMBO_LETTERS, MAX_WORD_LEN, MIN_WORD_LEN,
-    Resource, Word,
+    Resource, Unit, Word,
 };
 
 use crate::combos::{self, Progress};
@@ -25,7 +25,7 @@ use crate::loader::{LoadFailure, Loader};
 use crate::log;
 use crate::query::{Filters, Group, LetterRule, Pattern, RepeatRule, Row, Sort};
 use crate::settings::{Settings, Store, Window};
-use crate::state::{State, Tab, View};
+use crate::state::{MatchingMods, State, Tab, View};
 use crate::theme::{
     self, AMBER, BODY, CONTROL, CORAL, CREAM, EDGE, GOOD, HERO, INK, LINE, MUTED, RAISED, SMALL,
     SURFACE, TEXT, TITLE, WORD, bold, entrance, regular,
@@ -84,6 +84,8 @@ pub struct App {
     filters_open: bool,
     /// The word the pointer or the keyboard focus is on.
     hovered: Option<usize>,
+    /// The letters to pick out in the hand while the pointer is on a matching mod.
+    mod_letters: Option<String>,
     /// When the last scan's letters arrived, in egui's time.
     hand_since: f64,
     /// When the list was last put in another order.
@@ -135,6 +137,7 @@ impl App {
             show_combo: None,
             filters_open: false,
             hovered: None,
+            mod_letters: None,
             hand_since: LONG_AGO,
             list_since: LONG_AGO,
             selected_since: LONG_AGO,
@@ -257,6 +260,7 @@ impl App {
         Panel::top("hand")
             .frame(panel_frame(SURFACE, 12))
             .show(ui, |ui| self.hand_panel(ui, &scan, wide));
+        let picked_out = self.mod_letters.take();
         // Search before drawing the rest, so the list never lags behind the letters.
         self.refresh();
         self.prepare(ui);
@@ -304,6 +308,10 @@ impl App {
         egui::CentralPanel::default()
             .frame(frame)
             .show(ui, |ui| self.main_area(ui));
+        if self.mod_letters != picked_out {
+            // The hand comes before the mods, so it changes in the next frame.
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Finds what the current tab shows, apart from the words.
@@ -380,6 +388,7 @@ impl App {
         let word = self.hovered.or(self.state.selected());
         let word = word.and_then(|index| words.get(index));
         let word = word.map(|word| word.unit.word.clone());
+        let word = self.mod_letters.clone().or(word);
         let look = HandLook {
             word: word.as_deref(),
             scanning: scan.scanning,
@@ -919,6 +928,7 @@ impl App {
         let (mut close, mut play, mut combine) = (false, false, false);
         let mut other = None;
         let mut clicked = None;
+        let mut mod_letters = None;
         let looking_up = self.state.tab == Tab::LookUp;
         let hand = self.state.hand_letters();
         let missing = word.letters.missing_from(&hand);
@@ -958,30 +968,34 @@ impl App {
             ui.weak(format!("Your hand {}.", needs(&missing)));
         }
         let filters = &self.state.query.filters;
-        ui.horizontal_wrapped(|ui| {
-            for does in effects(&word.unit) {
-                let Some(filter) = does.filter else {
-                    ui.label(does.full);
-                    continue;
-                };
-                let was_on = match filter {
-                    Trait::Resource(resource) => filters.resources.contains(&resource),
-                    Trait::Effect(effect) => filters.effects.contains(&effect),
-                };
-                let mut on = was_on;
-                let hint = if was_on {
-                    "Stop filtering by this."
-                } else if looking_up {
-                    "Show the words here that have this."
-                } else {
-                    "Show the words in this hand that have this."
-                };
-                let chip = chip(ui, &mut on, &does.full, None).on_hover_text(hint);
-                if chip.changed() {
-                    clicked = Some((filter, on));
+        let does = effects(&word.unit);
+        // An empty row would still take up space.
+        if !does.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for does in does {
+                    let Some(filter) = does.filter else {
+                        ui.label(does.full);
+                        continue;
+                    };
+                    let was_on = match filter {
+                        Trait::Resource(resource) => filters.resources.contains(&resource),
+                        Trait::Effect(effect) => filters.effects.contains(&effect),
+                    };
+                    let mut on = was_on;
+                    let hint = if was_on {
+                        "Stop filtering by this."
+                    } else if looking_up {
+                        "Show the words here that have this."
+                    } else {
+                        "Show the words in this hand that have this."
+                    };
+                    let chip = chip(ui, &mut on, &does.full, None).on_hover_text(hint);
+                    if chip.changed() {
+                        clicked = Some((filter, on));
+                    }
                 }
-            }
-        });
+            });
+        }
         if self.state.tab == Tab::Combos && !self.state.same_letters().is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -994,10 +1008,14 @@ impl App {
                 }
             });
         }
+        if let Some(found) = self.state.matching_mods() {
+            mod_letters = matching_mods(ui, word, &found, self.state.words(), &hand);
+        }
         stats(ui, &details(&word.unit));
         if word.unit.damage.is_some() {
             damage_note(ui);
         }
+        self.mod_letters = mod_letters;
         if let Some((filter, on)) = clicked {
             let filters = &mut self.state.query.filters;
             // Only this one, so that an earlier choice does not hide words that have it.
@@ -1528,6 +1546,105 @@ fn toggle<T: PartialEq>(list: &mut Vec<T>, item: T) {
         }
         None => list.push(item),
     }
+}
+
+/// The mods that match `building`, with those that the hand can spell first. Returns the letters to
+/// pick out in the hand, if the pointer is on one of those.
+fn matching_mods(
+    ui: &mut Ui,
+    building: &Word,
+    found: &MatchingMods,
+    words: &[Word],
+    hand: &LetterCounts,
+) -> Option<String> {
+    let name = &building.unit.word;
+    let mut letters = None;
+    let capitals = name.to_uppercase();
+    let groups = [
+        (
+            &found.with_building,
+            format!("Matching mods, spelled along with {capitals}:"),
+            name.as_str(),
+        ),
+        (
+            &found.once_built,
+            format!("Matching mods, only if {capitals} is already built:"),
+            "",
+        ),
+    ];
+    for (mods, title, first) in groups {
+        if mods.is_empty() {
+            continue;
+        }
+        ui.horizontal_wrapped(|ui| {
+            pack_mods(ui);
+            field_name(ui, &title);
+            for &index in mods {
+                let unit = &words[index].unit;
+                let response = mod_label(ui, unit, TEXT);
+                if response.hovered() {
+                    letters = Some(format!("{first}{}", unit.word));
+                }
+            }
+        });
+    }
+    let can_spell = found.with_building.len() + found.once_built.len();
+    let others = |ui: &mut Ui, title: &str| {
+        ui.horizontal_wrapped(|ui| {
+            pack_mods(ui);
+            if !title.is_empty() {
+                field_name(ui, title);
+            }
+            for &index in &found.others {
+                mod_label(ui, &words[index].unit, MUTED);
+            }
+        });
+    };
+    let note = if can_spell + found.others.len() == 0 {
+        "The game lists no matching mods for this word. Some may still give a bonus."
+    } else {
+        if hand.total() == 0 {
+            others(ui, "Matching mods:");
+        } else if !found.others.is_empty() {
+            let count = found.others.len();
+            let title = match can_spell {
+                0 => format!("{count} matching mods that your hand cannot spell"),
+                _ => format!("{count} more matching mods that your hand cannot spell"),
+            };
+            egui::CollapsingHeader::new(RichText::new(title).size(SMALL).color(MUTED))
+                .id_salt(("other mods", name))
+                .show(ui, |ui| others(ui, ""));
+        }
+        "Other mods may also give a bonus."
+    };
+    ui.label(RichText::new(note).size(SMALL).color(MUTED));
+    ui.add_space(4.0);
+    letters
+}
+
+/// Puts lines of mods close together. They cannot be clicked, so they need no room for that.
+fn pack_mods(ui: &mut Ui) {
+    ui.spacing_mut().interact_size.y = 20.0;
+    ui.spacing_mut().item_spacing = vec2(12.0, 2.0);
+}
+
+/// A mod's name and what it does, all of it while the pointer is on it.
+fn mod_label(ui: &mut Ui, unit: &Unit, color: Color32) -> Response {
+    let mut text = LayoutJob::default();
+    text.append(&unit.word, 0.0, TextFormat::simple(regular(BODY), color));
+    let does = effects(unit);
+    if let Some(first) = does.first() {
+        let format = TextFormat::simple(regular(SMALL), MUTED);
+        text.append(&first.short, 5.0, format);
+    }
+    let full: Vec<_> = does.into_iter().map(|does| does.full).collect();
+    // Keeps the name and what it does together.
+    let label = egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend);
+    let response = ui.add(label);
+    if full.is_empty() {
+        return response;
+    }
+    response.on_hover_text(full.join("\n"))
 }
 
 /// Which letters are missing, such as `needs B, Y`.
@@ -2063,7 +2180,7 @@ mod tests {
     use super::*;
     use crate::scan::Problem;
     use crate::scan::tests::hand;
-    use crate::state::tests::ready;
+    use crate::state::tests::{LIST, ready};
     use crate::theme::kind_color;
 
     fn app(hand: &str) -> App {
@@ -2085,6 +2202,7 @@ mod tests {
             show_combo: None,
             filters_open: false,
             hovered: None,
+            mod_letters: None,
             hand_since: LONG_AGO,
             list_since: LONG_AGO,
             selected_since: LONG_AGO,
@@ -2337,7 +2455,7 @@ mod tests {
         assert!(has_text(&run(&ctx, &mut app, vec![]), refused));
         assert_eq!(app.settings().words_folder, None);
 
-        // The repo has copies of the files, in its `words` folder.
+        // The repo has copies of the files, in its `game-data` folder.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         app.folder_chosen(&root, &ctx);
         assert_eq!(app.state.view(), View::Loading);
@@ -2918,6 +3036,94 @@ mod tests {
         assert!(app.scroll_to_top);
     }
 
+    #[test]
+    fn matching_mods_are_listed_by_the_letters_they_would_use() {
+        let after = "Matching mods, spelled along with CASTLE:";
+        let built = "Matching mods, only if CASTLE is already built:";
+        for (hand, shown) in [
+            ("castlebouncy", [true, false]),
+            ("castlebouny", [false, true]),
+            ("bouncy", [false, true]),
+            ("castle", [false, false]),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = looking_up(hand, "CASTLE");
+            click(&ctx, &mut app, "castle");
+            // The details only have their full height in the second frame.
+            run(&ctx, &mut app, vec![]);
+            let output = run(&ctx, &mut app, vec![]);
+            assert_eq!([after, built].map(|t| has_text(&output, t)), shown);
+            let others = if shown == [false; 2] {
+                "4 matching mods that your hand cannot spell"
+            } else {
+                "3 more matching mods that your hand cannot spell"
+            };
+            assert!(has_text(&output, others), "{hand}");
+        }
+        // Without a hand, all of them are shown at once.
+        let ctx = egui::Context::default();
+        let mut app = looking_up("", "CASTLE");
+        click(&ctx, &mut app, "castle");
+        // The details only have their full height in the second frame.
+        run(&ctx, &mut app, vec![]);
+        let drawn = texts(&run(&ctx, &mut app, vec![]));
+        for name in ["white", "jumping", "inflatable", "bouncy"] {
+            assert!(drawn.iter().any(|(text, _)| text.starts_with(name)));
+        }
+    }
+
+    #[test]
+    fn pointing_at_a_matching_mod_picks_out_its_letters() {
+        let ctx = egui::Context::default();
+        for (hand, letters) in [("castlebouncy", "castlebouncy"), ("xbouncy", "bouncy")] {
+            let mut app = looking_up(hand, "CASTLE");
+            click(&ctx, &mut app, "castle");
+            // The details only have their full height in the second frame.
+            run(&ctx, &mut app, vec![]);
+            let drawn = texts(&run(&ctx, &mut app, vec![]));
+            let label = drawn.iter().find(|(text, _)| text.starts_with("bouncy"));
+            let place = label.expect("the mod should be listed").1.center();
+            run(&ctx, &mut app, vec![egui::Event::PointerMoved(place)]);
+            run(&ctx, &mut app, vec![]);
+            assert_eq!(app.mod_letters.as_deref(), Some(letters));
+            let away = egui::Event::PointerMoved(pos2(1.0, 1.0));
+            run(&ctx, &mut app, vec![away]);
+            run(&ctx, &mut app, vec![]);
+            assert_eq!(app.mod_letters, None);
+        }
+    }
+
+    #[test]
+    fn many_matching_mods_fit_in_any_window() {
+        for width in [360.0, 440.0, 700.0, 1000.0] {
+            let ctx = egui::Context::default();
+            // It has the most of all words. The hand can spell many of them, or there is none.
+            for hand in ["", "waterdeepsaltyholyfreshcoldundergroundminings"] {
+                let mut app = looking_up(hand, "WATER");
+                app.window = window(width, 1600.0);
+                click(&ctx, &mut app, "water");
+                run(&ctx, &mut app, vec![]);
+                let drawn = texts(&run(&ctx, &mut app, vec![]));
+                let top = drawn
+                    .iter()
+                    .find(|(text, _)| text.starts_with("Matching mods"));
+                let top = top.unwrap().1.top();
+                let end = drawn.iter().find(|(text, _)| text == "Scrabble score");
+                let end = end.unwrap().1.top();
+                let left = if width >= WIDE { 600.0 } else { 0.0 };
+                let shown = drawn.into_iter().filter(|(text, place)| {
+                    !text.is_empty()
+                        && place.top() >= top
+                        && place.top() < end
+                        && place.left() >= left
+                });
+                let shown: Vec<_> = shown.collect();
+                assert!(shown.len() > 5, "{shown:?}");
+                assert_apart(&shown, width);
+            }
+        }
+    }
+
     /// Fails if two of the texts overlap or one is not in the window.
     fn assert_apart(drawn: &[(String, Rect)], width: f32) {
         for (at, (a, a_place)) in drawn.iter().enumerate() {
@@ -2993,6 +3199,30 @@ mod tests {
             !text.is_empty() && place.top() >= top && place.bottom() < 630.0
         });
         assert_apart(&shown.cloned().collect::<Vec<_>>(), 440.0);
+    }
+
+    /// Run with `cargo test --release -p tob-app -- --ignored --nocapture _times`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn matching_mods_frame_times() {
+        let mut list = LIST.clone();
+        let start = Instant::now();
+        crate::loader::set_matching_mods(&mut list);
+        println!("adding the matching mods: {:.2?}", start.elapsed());
+        // The mod does not show any, the harvester has the most of all words.
+        for name in ["watery", "water"] {
+            let ctx = egui::Context::default();
+            let mut app = looking_up("", name);
+            for _ in 0..5 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let index = app.state.words().iter().position(|w| w.unit.word == name);
+            app.state.toggle_selected(index.unwrap());
+            let first = frame(&ctx, &mut app, vec![]);
+            let mut times: Vec<_> = (0..200).map(|_| frame(&ctx, &mut app, vec![])).collect();
+            times.sort();
+            println!("{name}: first {first:.2?}, median {:.2?}", times[100]);
+        }
     }
 
     /// Run with `cargo test --release -p tob-app -- --ignored --nocapture _times`.

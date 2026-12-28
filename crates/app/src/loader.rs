@@ -22,8 +22,11 @@ pub enum LoadFailure {
 /// The game's word files as they were when this version was made, for PCs without the game. The
 /// large one is packed by `build.rs`.
 const UNITS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/units.json.zlib"));
-const BLACKLIST: &str = include_str!("../../../words/blacklist.txt");
-const CURSED: &str = include_str!("../../../words/cursed_words.txt");
+/// Which mods match which buildings. The game has this only in a file that is not clear text, so the
+/// built-in copy is always used.
+const MOD_MATCHES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mod_matches.txt.zlib"));
+const BLACKLIST: &str = include_str!("../../../game-data/blacklist.txt");
+const CURSED: &str = include_str!("../../../game-data/cursed_words.txt");
 
 /// A load in progress.
 pub struct Loader(Receiver<LoadResult>);
@@ -57,6 +60,21 @@ impl Loader {
 }
 
 fn load(places: &Places) -> LoadResult {
+    let mut list = load_words(places)?;
+    set_matching_mods(&mut list);
+    Ok(list)
+}
+
+/// Adds the built-in matching mods to the words.
+pub fn set_matching_mods(list: &mut WordList) {
+    match unpack(MOD_MATCHES) {
+        Ok(text) => list.set_matching_mods(&text),
+        // The words are still of use without them.
+        Err(error) => log::write(&format!("The matching mods are damaged: {error}.")),
+    }
+}
+
+fn load_words(places: &Places) -> LoadResult {
     let Some(folder) = places.find() else {
         let result = built_in();
         log::write(match &result {
@@ -83,14 +101,17 @@ fn load(places: &Places) -> LoadResult {
 }
 
 fn built_in() -> LoadResult {
-    let mut units = String::new();
-    ZlibDecoder::new(UNITS)
-        .read_to_string(&mut units)
-        .map_err(|error| error.to_string())
-        .and_then(|_| {
+    unpack(UNITS)
+        .and_then(|units| {
             WordList::from_texts(&units, BLACKLIST, CURSED).map_err(|error| error.to_string())
         })
         .map_err(|error| LoadFailure::Unusable(format!("The built-in words are damaged: {error}.")))
+}
+
+fn unpack(packed: &[u8]) -> Result<String, String> {
+    let mut text = String::new();
+    let unpacked = ZlibDecoder::new(packed).read_to_string(&mut text);
+    unpacked.map(|_| text).map_err(|error| error.to_string())
 }
 
 fn changed(what: &str) -> LoadFailure {
@@ -128,6 +149,14 @@ mod tests {
     fn without_the_game_the_built_in_words_are_the_same() {
         let list = load(&Places::default()).unwrap();
         assert!(list.words() == LIST.words());
+        for building in 0..list.words().len() {
+            assert!(
+                list.matching_mods(building)
+                    .eq(LIST.matching_mods(building))
+            );
+        }
+        let castle = list.words().iter().position(|w| w.unit.word == "castle");
+        assert_eq!(list.matching_mods(castle.unwrap()).count(), 4);
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::sync::LazyLock;
 use tob_core::{Combo, ComboOrder, LetterCounts, MAX_COMBO_LETTERS, Word, WordList, find_combos};
 
 static LIST: LazyLock<WordList> = LazyLock::new(|| {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../words");
-    WordList::load(&folder).expect("the repo's words folder should have the game's word files")
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../game-data");
+    WordList::load(&folder).expect("the repo's game-data folder should have the game's word files")
 });
 
 const ORDERS: [ComboOrder; 2] = [ComboOrder::FewestWords, ComboOrder::LongestWords];

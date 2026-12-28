@@ -51,6 +51,11 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
   is a playable word, and lists the words that start with it or contain it. Under each word you see which
   letters your hand still needs. Leave the box empty to list every word that passes the filters, such as
   all ore harvesters.
+- **Matching mods**, in the stats of a tower or harvester, are mods that fit its meaning, such as *bouncy*
+  for *castle*. The game gives a bonus for that. Mods that are **spelled along with** the building need only
+  the letters left after it, one mod at a time. Others can be spelled **only if it is already built**. Point
+  at one to see its letters in your hand and what it does. The list is the game's own, but short: other mods
+  may also give a bonus.
 - **Sort** the list by length, A–Z, Scrabble score, damage, damage per second, range, health or harvest
   rate. Damage per second leaves out crits and other abilities.
 - **Tower, Harvester and Mod** show or hide each kind of word.
@@ -92,7 +97,8 @@ your PC, so read it before you share it.
   leaderboards, so check what the developer says about helper tools.
 - To remove the app, delete its folder. Everything it saves is in there.
 - The words and their stats come from your installed game, so they stay current. Without it, the app
-  uses a built-in copy, which can be older than the latest game update.
+  uses a built-in copy, which can be older than the latest game update. The matching mods always come from
+  a built-in copy.
 
 ## Known limits
 
@@ -119,13 +125,18 @@ The game's word files are found through Steam. To use other copies, give their f
 The app looks for `units.json`, `blacklist.txt` and `cursed_words.txt` in the folder you chose, then in
 its own folder, then in Steam's libraries. If they are nowhere, it uses the copy that was
 built in. Under `cargo run`, it uses the ones in this repo's
-[words](words) folder.
+[game-data](game-data) folder.
 
 ### After a game update
 
 Copy those three files from `TowersOfBabble_Data\StreamingAssets` in the game's folder over the ones in
-this repo's [words](words) folder, commit them and build again. The build packs them into the `.exe`. They are the
+this repo's [game-data](game-data) folder, commit them and build again. The build packs them into the `.exe`. They are the
 work of the game's developer, not of this project.
+
+The matching mods are in `mod_matches.txt` in the same folder. The game keeps them inside a larger file, so
+a tool copies them out. It only reads the game's file, and stops if the format has changed:
+
+`cargo run -p tob-core --example copy_mod_matches -- "<path to TowersOfBabble_Data>"`
 
 ### Build an `.exe` to share
 
@@ -159,8 +170,8 @@ The code is licensed under either the [MIT license](LICENSE-MIT) or the
 
 This does not cover material from *Towers of Babble*, which belongs to the game's developer:
 
-- the word files `units.json`, `blacklist.txt` and `cursed_words.txt` in [words](words), including the
-  copy built into the `.exe`
+- the files `units.json`, `blacklist.txt`, `cursed_words.txt` and `mod_matches.txt` in
+  [game-data](game-data), including the copy built into the `.exe`
 - the letter shapes in [templates.png](crates/vision/templates.png), which come from pictures of the game
 
 Unless you say otherwise, any contribution you submit to this project is licensed under both licenses
