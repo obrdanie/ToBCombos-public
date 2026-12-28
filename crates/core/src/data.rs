@@ -171,6 +171,20 @@ impl WordList {
             .map(|(index, (_, word))| (index, word))
     }
 
+    /// The words with `text` anywhere in them, in the default order, with each word's position in
+    /// [`Self::words`]. `text` must be lowercase a-z. If it is empty, these are all words.
+    pub fn containing(&self, text: &str) -> impl Iterator<Item = (usize, &Word)> {
+        let needed = LetterCounts::new(text).used();
+        self.used
+            .iter()
+            .zip(&self.words)
+            .enumerate()
+            .filter(move |(_, (used, word))| {
+                needed & !*used == 0 && (text.is_empty() || word.unit.word.contains(text))
+            })
+            .map(|(index, (_, word))| (index, word))
+    }
+
     /// The words that lack exactly one letter of `hand`, in the default order, with each word's
     /// position in [`Self::words`] and the letter, in capitals.
     pub fn one_letter_away(&self, hand: &str) -> impl Iterator<Item = (usize, &Word, char)> {
