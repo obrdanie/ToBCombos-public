@@ -39,18 +39,23 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
 - **Click a word** to see everything it does and its stats. Click one of the effects there to list the
   words in your hand that have it. Click it again to go back.
 - **Played it**, next to a word's stats, takes its letters out of your hand, so you see what you can
-  still make. **Undo** puts them back. This changes nothing in the game, and the next scan reads your
-  hand again.
+  still make, and adds the word to **My board**. For a mod, click the building you put it on, or **Skip**.
+  **Undo** takes all of it back. This changes nothing in the game, and the next scan reads your hand again.
 - **Combos** lists sets of words that together use up your letters. Those that leave the fewest letters
   come first, then those with the **Fewest words** or the **Longest words**, as you choose. A long hand
   is searched for up to 5 seconds, and the list says if there may be better ones.
 - **+2** after a word in a combo means that two more words have the same letters. Click the word to see
   them and its stats. **Combos**, next to the stats, lists only combos with that word.
-- **One more letter** shows how many words each extra letter would add, and the longest of them.
+- **One more letter**, called **+1 letter** in a narrow window, shows how many words each extra letter would add, and the longest of them.
 - **Look up** searches all words of the game and leaves your hand as it is. It says whether what you type
   is a playable word, and lists the words that start with it or contain it. Under each word you see which
   letters your hand still needs. Leave the box empty to list every word that passes the filters, such as
   all ore harvesters.
+- **My board** lists what you have built, with the mods on each building. The app cannot see the board in
+  the game, so the list has only what you noted. **Add to board**, in Look up, adds a word without using
+  your hand, such as a piece from the Inventory. Click a mod to put it on another building or remove it.
+  **Remove** is for a building you sold, and **Clear board** for a new level. Both can be undone. The list
+  is kept when you scan again or close the app.
 - **Matching mods**, in the stats of a tower or harvester, are mods that fit its meaning, such as *bouncy*
   for *castle*. The game gives a bonus for that. Mods that are **spelled along with** the building need only
   the letters left after it, one mod at a time. Others can be spelled **only if it is already built**. Point

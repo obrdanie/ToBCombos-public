@@ -5,6 +5,7 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
+use crate::board::Board;
 use crate::files::write_problem;
 use crate::log;
 use crate::query::{Filters, Sort};
@@ -22,6 +23,7 @@ pub struct Settings {
     /// The folder the user chose for the game's word files.
     pub words_folder: Option<PathBuf>,
     pub window: Option<Window>,
+    pub board: Board,
 }
 
 /// Where the window was, in egui's points.
@@ -99,6 +101,7 @@ fn write(file: &Path, settings: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Building;
     use crate::query::{LetterRule, Pattern, RepeatRule};
     use tob_core::{Effect, Resource};
 
@@ -141,6 +144,16 @@ mod tests {
                 width: 500.0,
                 height: 700.0,
             }),
+            board: Board {
+                buildings: ["dense", "bouncy"]
+                    .map(|name| Building {
+                        word: "ere".to_owned(),
+                        harvester: name == "bouncy",
+                        mods: vec![name.to_owned()],
+                    })
+                    .to_vec(),
+                not_placed: vec!["dense".to_owned()],
+            },
         };
         store.save(settings.clone());
         assert_eq!(store.error(), None);
@@ -179,6 +192,7 @@ mod tests {
         assert!(!store.saved().filters.kinds.mods);
         assert!(store.saved().filters.effects.is_empty());
         assert_eq!(store.saved().filters.pattern, Pattern::Any);
+        assert!(store.saved().board.is_empty());
 
         fs::write(&file, r#"{"scan_key": "F7", "filters": {"min_len": 6}}"#).unwrap();
         let store = Store::open(file);
