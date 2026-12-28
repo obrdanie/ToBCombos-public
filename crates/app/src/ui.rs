@@ -16,7 +16,7 @@ use tob_core::{
     Resource, Unit, Word,
 };
 
-use crate::board::{Board, ModPlace};
+use crate::board::ModPlace;
 use crate::combos::{self, Progress};
 use crate::details::{Trait, details, effect_name, effects, kind_name, summary};
 use crate::files::{Files, open_folder};
@@ -1098,6 +1098,8 @@ impl App {
         }
         if let Some(found) = self.state.matching_mods() {
             mod_letters = matching_mods(ui, word, &found, self.state.words(), &hand);
+        } else if !self.state.board().buildings.is_empty() {
+            matching_buildings(ui, &self.state, &word.unit.word);
         }
         stats(ui, &details(&word.unit));
         if word.unit.damage.is_some() {
@@ -1378,6 +1380,8 @@ impl App {
             return;
         }
         let mut change = None;
+        let mut mod_letters = None;
+        let mut any_match = false;
         ScrollArea::vertical()
             .id_salt("board")
             .auto_shrink(false)
@@ -1386,7 +1390,7 @@ impl App {
                     let count = board.not_placed.len();
                     let plural = if count == 1 { "" } else { "s" };
                     board_heading(ui, "Not placed", &format!("{count} mod{plural}"));
-                    board_row().show(ui, |ui| board_mods(ui, board, None, &mut change));
+                    board_row().show(ui, |ui| board_mods(ui, &self.state, None, &mut change));
                 }
                 for (harvester, title) in [(false, "Towers"), (true, "Harvesters")] {
                     let of_kind = || {
@@ -1399,11 +1403,34 @@ impl App {
                     }
                     board_heading(ui, title, &count.to_string());
                     for (index, _) in of_kind() {
-                        board_row().show(ui, |ui| building_row(ui, board, index, &mut change));
+                        board_row().show(ui, |ui| {
+                            building_row(ui, &self.state, index, &mut change);
+                            let mods = self.state.mods_for_building(index);
+                            if !mods.is_empty() {
+                                any_match = true;
+                                let pointed = mods_in_hand(ui, &mods, self.state.words());
+                                mod_letters = mod_letters.take().or(pointed);
+                            }
+                            ui.add_space(4.0);
+                        });
                     }
+                }
+                if !board.buildings.is_empty() {
+                    let note = if self.state.letter_count() == 0 {
+                        "Scan or type your hand to see which mods match these buildings."
+                    } else if any_match {
+                        "Other mods may also give a bonus."
+                    } else {
+                        "The game lists no other mods in your hand for these buildings. Some may \
+                         still give a bonus."
+                    };
+                    board_row().show(ui, |ui| {
+                        ui.label(RichText::new(note).size(SMALL).color(MUTED));
+                    });
                 }
                 ui.add_space(8.0);
             });
+        self.mod_letters = mod_letters;
         if let Some(change) = change {
             match change {
                 BoardChange::RemoveBuilding(building) => self.state.remove_building(building),
@@ -1790,6 +1817,50 @@ fn matching_mods(
     letters
 }
 
+/// The mods in the hand that match a building on the board. Returns the one the pointer is on.
+fn mods_in_hand(ui: &mut Ui, mods: &[usize], words: &[Word]) -> Option<String> {
+    let mut pointed = None;
+    ui.horizontal_wrapped(|ui| {
+        pack_mods(ui);
+        field_name(ui, "Matches in your hand:");
+        for &index in mods {
+            let unit = &words[index].unit;
+            if mod_label(ui, unit, TEXT).hovered() {
+                pointed = Some(unit.word.clone());
+            }
+        }
+    });
+    pointed
+}
+
+/// The buildings on the board that a mod matches.
+fn matching_buildings(ui: &mut Ui, state: &State, word: &str) {
+    let board = state.board();
+    let has_it = |index: usize| board.buildings[index].mods.iter().any(|name| name == word);
+    let mut buildings = state.buildings_matching(word);
+    // Those that can still get it go first.
+    buildings.sort_by_key(|&index| has_it(index));
+    if buildings.is_empty() {
+        let note = "The game does not list this mod for any building on your board. It may still \
+                    give a bonus.";
+        ui.label(RichText::new(note).size(SMALL).color(MUTED));
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            pack_mods(ui);
+            field_name(ui, "Matches on your board:");
+            for index in buildings {
+                let (text, color) = match has_it(index) {
+                    true => (format!("{}, already on it", board.name(index)), MUTED),
+                    false => (board.name(index), TEXT),
+                };
+                let label = egui::Label::new(RichText::new(text).color(color));
+                ui.add(label.wrap_mode(egui::TextWrapMode::Extend));
+            }
+        });
+    }
+    ui.add_space(4.0);
+}
+
 /// What was clicked in the board's list.
 enum BoardChange {
     RemoveBuilding(usize),
@@ -1808,7 +1879,8 @@ fn board_row() -> Frame {
 }
 
 /// A building's name and its mods below it.
-fn building_row(ui: &mut Ui, board: &Board, index: usize, change: &mut Option<BoardChange>) {
+fn building_row(ui: &mut Ui, state: &State, index: usize, change: &mut Option<BoardChange>) {
+    let board = state.board();
     let building = &board.buildings[index];
     let kind = if building.harvester {
         Kind::Harvester
@@ -1834,18 +1906,18 @@ fn building_row(ui: &mut Ui, board: &Board, index: usize, change: &mut Option<Bo
         // There may be some in the game.
         ui.label(RichText::new("No mods noted").size(SMALL).color(MUTED));
     } else {
-        board_mods(ui, board, Some(index), change);
+        board_mods(ui, state, Some(index), change);
     }
-    ui.add_space(4.0);
 }
 
 /// The mods on a building, or those that are not placed. Each opens a menu.
 fn board_mods(
     ui: &mut Ui,
-    board: &Board,
+    state: &State,
     building: Option<usize>,
     change: &mut Option<BoardChange>,
 ) {
+    let board = state.board();
     let mods = match building {
         Some(building) => &board.buildings[building].mods,
         None => &board.not_placed,
@@ -1864,6 +1936,12 @@ fn board_mods(
                     return;
                 }
                 ui.separator();
+                let matching = state.buildings_matching(word);
+                if !matching.is_empty() {
+                    let names: Vec<_> = matching.into_iter().map(|at| board.name(at)).collect();
+                    ui.set_max_width(260.0);
+                    ui.weak(format!("Matches {}", names.join(", ")));
+                }
                 ui.weak("Put it on");
                 ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                     for other in others {
@@ -2434,6 +2512,7 @@ mod tests {
     use tob_capture::{Event, Status};
 
     use super::*;
+    use crate::board::Board;
     use crate::scan::Problem;
     use crate::scan::tests::hand;
     use crate::state::tests::{LIST, ready};
@@ -3593,6 +3672,115 @@ mod tests {
         for text in ["2 buildings", "CASTLE (1)", "CASTLE (2)", "No mods noted"] {
             assert!(has_text(&output, text), "{text}");
         }
+    }
+
+    /// The board's tab, with these buildings on it.
+    fn with_board(hand: &str, buildings: &[&str]) -> App {
+        let mut app = app(hand);
+        let mut board = Board::default();
+        for word in buildings {
+            board.add((*word).to_owned(), Kind::Tower);
+        }
+        app.state.restore_board(board);
+        app.state.tab = Tab::Board;
+        app
+    }
+
+    #[test]
+    fn the_board_shows_matching_mods_and_picks_out_their_letters() {
+        let title = "Matches in your hand:";
+        let ctx = egui::Context::default();
+        let mut app = with_board("XBOUNCY", &["castle", "ere"]);
+        run(&ctx, &mut app, vec![]);
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(&output, title));
+        assert!(has_text(&output, "Other mods may also give a bonus."));
+        let drawn = texts(&output);
+        let label = drawn.iter().find(|(text, _)| text.starts_with("bouncy"));
+        let place = label.expect("the mod should be listed").1.center();
+        run(&ctx, &mut app, vec![egui::Event::PointerMoved(place)]);
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.mod_letters.as_deref(), Some("bouncy"));
+        let away = egui::Event::PointerMoved(pos2(1.0, 1.0));
+        run(&ctx, &mut app, vec![away]);
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.mod_letters, None);
+
+        // The very next frame has the new suggestions.
+        app.state.query.hand = "XYZ".to_owned();
+        assert!(!has_text(&run(&ctx, &mut app, vec![]), title));
+        app.state.query.hand.clear();
+        let note = "Scan or type your hand to see which mods match these buildings.";
+        assert!(has_text(&run(&ctx, &mut app, vec![]), note));
+    }
+
+    #[test]
+    fn clicking_a_mod_shows_the_buildings_it_matches() {
+        let ctx = egui::Context::default();
+        let mut app = with_board("BOUNCY", &["castle", "ere", "castle"]);
+        app.state.tab = Tab::Words;
+        let title = "Matches on your board:";
+        for on_it in [false, true] {
+            if on_it {
+                let mut board = app.state.board().clone();
+                board.buildings[0].mods.push("bouncy".to_owned());
+                app.state.restore_board(board);
+            } else {
+                click(&ctx, &mut app, "bouncy");
+            }
+            // The details only have their full height in the second frame.
+            run(&ctx, &mut app, vec![]);
+            let output = run(&ctx, &mut app, vec![]);
+            assert!(has_text(&output, title) && has_text(&output, "CASTLE (2)"));
+            assert_eq!(has_text(&output, "CASTLE (1), already on it"), on_it);
+            assert!(!has_text(&output, "ERE"));
+        }
+        // On the board, the mod's own menu says it.
+        app.state.tab = Tab::Board;
+        run(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "bouncy");
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(&output, "Matches CASTLE (1), CASTLE (2)"));
+
+        // Without buildings there is nothing to say.
+        let mut app = with_board("BOUNCY", &[]);
+        app.state.tab = Tab::Words;
+        click(&ctx, &mut app, "bouncy");
+        run(&ctx, &mut app, vec![]);
+        let drawn = texts(&run(&ctx, &mut app, vec![]));
+        assert!(!drawn.iter().any(|(text, _)| text.contains("your board")));
+    }
+
+    #[test]
+    fn many_suggestions_fit_in_any_window() {
+        for width in [360.0, 440.0, 700.0] {
+            let ctx = egui::Context::default();
+            let hand = "waterdeepsaltyholyfreshcoldundergroundminings";
+            let mut app = with_board(hand, &["water", "castle", "water"]);
+            app.window = window(width, 1600.0);
+            run(&ctx, &mut app, vec![]);
+            let drawn = texts(&run(&ctx, &mut app, vec![]));
+            let top = drawn.iter().find(|(text, _)| text == "3 buildings");
+            let top = top.unwrap().1.top();
+            let shown = drawn.into_iter();
+            let shown: Vec<_> = shown
+                .filter(|(text, place)| !text.is_empty() && place.top() >= top)
+                .collect();
+            assert!(shown.len() > 15, "{shown:?}");
+            assert_apart(&shown, width);
+        }
+    }
+
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn board_frame_times() {
+        let ctx = egui::Context::default();
+        let hand = "waterdeepsaltyholyfreshcoldundergroundminings";
+        let mut app = with_board(hand, &["water"; 40]);
+        println!("first frame: {:.2?}", frame(&ctx, &mut app, vec![]));
+        let mut times: Vec<_> = (0..200).map(|_| frame(&ctx, &mut app, vec![])).collect();
+        times.sort_unstable();
+        println!("median {:.2?}, worst {:.2?}", times[100], times[199]);
     }
 
     #[test]

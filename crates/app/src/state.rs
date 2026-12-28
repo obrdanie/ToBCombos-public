@@ -573,6 +573,42 @@ impl State {
         Some(found)
     }
 
+    /// The mods that match a building on the board, that the whole hand can spell, and that are not
+    /// noted on it, in the game's order.
+    pub fn mods_for_building(&self, building: usize) -> Vec<usize> {
+        let (Data::Ready(list), Some(building)) = (&self.data, self.board.buildings.get(building))
+        else {
+            return Vec::new();
+        };
+        let Some(position) = list.position(&building.word) else {
+            return Vec::new();
+        };
+        let hand = self.hand_letters();
+        list.matching_mods(position)
+            .filter(|&index| {
+                let word = &list.words()[index];
+                word.letters.fits_in(&hand) && !building.mods.contains(&word.unit.word)
+            })
+            .collect()
+    }
+
+    /// The buildings on the board that a mod matches, also those it is noted on.
+    pub fn buildings_matching(&self, word: &str) -> Vec<usize> {
+        let Data::Ready(list) = &self.data else {
+            return Vec::new();
+        };
+        let Some(wanted) = list.position(word) else {
+            return Vec::new();
+        };
+        let matches = |word: &str| {
+            let building = list.position(word);
+            building.is_some_and(|at| list.matching_mods(at).any(|index| index == wanted))
+        };
+        let buildings = self.board.buildings.iter().enumerate();
+        let matching = buildings.filter(|(_, building)| matches(&building.word));
+        matching.map(|(at, _)| at).collect()
+    }
+
     /// Selects a word, or clears the selection if it is already selected.
     pub fn toggle_selected(&mut self, index: usize) {
         let selected = (self.selected() != Some(index)).then_some(index);
@@ -1057,6 +1093,78 @@ pub mod tests {
         assert_eq!(state.matching_mods(), None);
         select(&mut state, "bouncy");
         assert_eq!(state.matching_mods(), None);
+    }
+
+    /// The mods suggested for each building.
+    fn suggested(state: &State) -> Vec<String> {
+        let buildings = 0..state.board().buildings.len();
+        let names = |building| {
+            let mods = state.mods_for_building(building).into_iter();
+            let names: Vec<_> = mods.map(|i| &*state.words()[i].unit.word).collect();
+            names.join(" ")
+        };
+        buildings.map(names).collect()
+    }
+
+    #[test]
+    fn a_mod_is_suggested_until_it_is_on_the_building() {
+        let mut state = ready("bouncywhite");
+        for word in ["castle", "castle", "ere"] {
+            add(&mut state, word);
+        }
+        assert_eq!(suggested(&state), ["white bouncy", "white bouncy", ""]);
+
+        // One that is not placed yet can still go on any of them.
+        add(&mut state, "bouncy");
+        assert_eq!(suggested(&state), ["white bouncy", "white bouncy", ""]);
+        // The other building with the same word can still get one.
+        state.answer(Some(0));
+        assert_eq!(suggested(&state), ["white", "white bouncy", ""]);
+        state.undo();
+        assert_eq!(suggested(&state), ["white bouncy", "white bouncy", ""]);
+        assert!(state.mods_for_building(3).is_empty());
+    }
+
+    #[test]
+    fn suggestions_follow_the_hand_and_the_board_at_once() {
+        let mut state = ready("castlebouncy");
+        select(&mut state, "castle");
+        state.play_selected();
+        assert_eq!(suggested(&state), ["bouncy"]);
+        // Nothing is refreshed in between.
+        state.query.hand = "white".to_owned();
+        assert_eq!(suggested(&state), ["white"]);
+        // An uncertain letter does not count.
+        state.query.hand = "whit?".to_owned();
+        assert_eq!(suggested(&state), [""]);
+        state.set_hand(&"BOUNCY".chars().map(Letter::Sure).collect::<Vec<_>>());
+        assert_eq!(suggested(&state), ["bouncy"]);
+        state.remove_building(0);
+        assert!(suggested(&state).is_empty());
+    }
+
+    #[test]
+    fn a_mod_knows_the_buildings_it_matches() {
+        let mut state = ready("");
+        for word in ["castle", "ere", "castle"] {
+            add(&mut state, word);
+        }
+        assert_eq!(state.buildings_matching("bouncy"), [0, 2]);
+        add(&mut state, "bouncy");
+        state.answer(Some(0));
+        assert_eq!(state.buildings_matching("bouncy"), [0, 2]);
+        assert!(state.buildings_matching("castle").is_empty());
+        assert!(state.buildings_matching("notaword").is_empty());
+    }
+
+    #[test]
+    fn a_saved_word_that_the_game_no_longer_has_matches_nothing() {
+        let mut state = ready("bouncy");
+        let mut board = Board::default();
+        board.add("castlex".to_owned(), Kind::Tower);
+        state.restore_board(board);
+        assert_eq!(suggested(&state), [""]);
+        assert!(state.buildings_matching("bouncy").is_empty());
     }
 
     #[test]

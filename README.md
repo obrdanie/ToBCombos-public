@@ -56,6 +56,9 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
   your hand, such as a piece from the Inventory. Click a mod to put it on another building or remove it.
   **Remove** is for a building you sold, and **Clear board** for a new level. Both can be undone. The list
   is kept when you scan again or close the app.
+- **Matches in your hand**, under a building on **My board**, are the matching mods you can spell with your
+  whole hand, without those already noted on it. Point at one to see its letters. The other way round,
+  click a mod in a list of words to see which of your buildings it matches.
 - **Matching mods**, in the stats of a tower or harvester, are mods that fit its meaning, such as *bouncy*
   for *castle*. The game gives a bonus for that. Mods that are **spelled along with** the building need only
   the letters left after it, one mod at a time. Others can be spelled **only if it is already built**. Point
