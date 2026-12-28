@@ -25,6 +25,16 @@ fn whole_list() {
 }
 
 #[test]
+fn every_word_is_found_by_its_text() {
+    for (at, word) in LIST.words().iter().enumerate() {
+        assert_eq!(LIST.position(&word.unit.word), Some(at));
+    }
+    for word in ["", "ca", "castlex", "CASTLE", "aaaaaaaaaaaaaaaaaaaa"] {
+        assert_eq!(LIST.position(word), None, "{word}");
+    }
+}
+
+#[test]
 fn quixotc() {
     let words = solve("quixotc");
     assert_eq!(words.len(), 17);

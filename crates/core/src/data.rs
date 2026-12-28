@@ -204,6 +204,24 @@ impl WordList {
         &self.words
     }
 
+    /// Where a lowercase word is in [`Self::words`], if it is playable.
+    pub fn position(&self, word: &str) -> Option<usize> {
+        let of_len = |len: usize| self.words.partition_point(|w| w.unit.word.len() > len);
+        let mut start = of_len(word.len());
+        let end = start + self.words[start..].partition_point(|w| w.unit.word.len() == word.len());
+        // Words of one length are in groups with the same score, and only those are alphabetical.
+        while start < end {
+            let score = self.words[start].unit.scrabble;
+            let rest = &self.words[start..end];
+            let group = &rest[..rest.partition_point(|w| w.unit.scrabble == score)];
+            if let Ok(at) = group.binary_search_by(|w| w.unit.word.as_str().cmp(word)) {
+                return Some(start + at);
+            }
+            start += group.len();
+        }
+        None
+    }
+
     /// The words that can be spelled from `hand`, in the default order. Case, spaces and
     /// anything outside A-Z in `hand` are ignored.
     pub fn solve(&self, hand: &str) -> Vec<&Word> {
