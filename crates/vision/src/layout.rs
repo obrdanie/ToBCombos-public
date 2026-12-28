@@ -75,8 +75,9 @@ impl Layout {
             panel: [0.0; 3],
         };
 
-        // The strips above and below the slot rows are always plain panel.
-        let strips: Vec<Colour> = [1241.0, 1430.0]
+        // The strips above and below the slot rows are always plain panel. The lower one is close to
+        // the edge, because tiles in the second row cast a shadow down to about 1433.
+        let strips: Vec<Colour> = [1241.0, 1436.0]
             .into_iter()
             .flat_map(|y| (0..60).map(move |i| (700.0 + i as f32 * 25.0, y)))
             .map(|(x, y)| layout.colour(image, x, y))

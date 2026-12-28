@@ -25,6 +25,7 @@
   "test-mid-5.png": {"use": "test", "rack": "FJLIZNSAAOYT", "typed": "", "note": "Between waves"},
   "test-mid-lifted.png": {"use": "test", "rack": "_I______ARAL", "typed": "WAFFLER", "note": "Half-typed word with one tile lifted under the mouse"},
   "test-mid-b.png": {"use": "test", "rack": "TONABMDQANBQ", "typed": "", "note": "Between waves"},
+  "test-second-row.png": {"use": "test", "rack": "IIEGDIERSAFRNNTDIAEG", "typed": "", "note": "Between waves, with tiles in the second row and an amber one"},
   "test-small-1.png": {"use": "test", "rack": "VGNEOXTRHAGU", "typed": "", "note": "Between waves"},
   "test-small-2.png": {"use": "test", "rack": "MTILTSOJRVYS", "typed": "", "note": "Between waves"},
   "test-small-3.png": {"use": "test", "rack": "EA_F_UU__T_C", "typed": "DUSKY", "note": "Half-typed word"},

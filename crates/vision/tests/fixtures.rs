@@ -274,29 +274,39 @@ fn an_empty_rack_is_not_a_missing_rack() {
 }
 
 #[test]
-fn the_second_row_is_read() {
+fn a_full_second_row_is_read() {
     if no_pictures() {
         return;
     }
-    // No picture with letters in the second row exists yet, so copy some tiles there.
-    let mut image = load("test-many.png");
+    // It has three tiles there. Copy one to the rest of the row, with its shadow, which reaches
+    // almost to the bottom of the picture.
+    let mut image = load("test-second-row.png");
     let Reading::Rack { slots: found, .. } = read(&image).unwrap() else {
         panic!("no rack");
     };
-    for column in 0..12 {
-        let (from, to) = (found[column].rect, found[17 + column].rect);
-        let tile = imageops::crop_imm(
-            &image,
-            from.left as u32,
-            from.top as u32,
-            from.width as u32,
-            from.height as u32,
-        )
-        .to_image();
-        imageops::replace(&mut image, &tile, to.left as i64, to.top as i64);
+    let from = found[18].rect;
+    let margin = from.width * 0.05;
+    let (left, top) = ((from.left - margin) as u32, (from.top - margin) as u32);
+    let (width, height) = ((from.width + 2.0 * margin) as u32, image.height() - top);
+    let tile = imageops::crop_imm(&image, left, top, width, height).to_image();
+    for slot in &found[20..34] {
+        let x = (slot.rect.left - margin) as i64;
+        imageops::replace(&mut image, &tile, x, top.into());
     }
-    let row = "TONABMDQANBQ.....";
-    assert_eq!(slots(&read(&image).unwrap()), format!("{row}{row}"));
+    let expected = format!("IIEGDIERSAFRNNTDIAEG{}", "E".repeat(14));
+    assert_eq!(slots(&read(&image).unwrap()), expected);
+
+    // In smaller windows, the shadow is only a few pixels from the edge. Letters may be unclear
+    // there, but the rack must be found.
+    for width in [1920, 1600, 1280, 1024] {
+        let height = image.height() * width / image.width();
+        let small = imageops::resize(&image, width, height, imageops::FilterType::Triangle);
+        let read = slots(&read(&small).unwrap());
+        assert_eq!(read.len(), 34, "{read} at {width}");
+        for (letter, expected) in read.chars().zip(expected.chars()) {
+            assert!(letter == expected || letter == '?', "{read} at {width}");
+        }
+    }
 }
 
 #[test]
