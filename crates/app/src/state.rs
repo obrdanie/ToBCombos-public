@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use tob_core::{Combo, ComboOrder, LetterCounts, MAX_COMBO_LETTERS, Word, WordList};
+use tob_core::{Combo, ComboOrder, Kind, LetterCounts, MAX_COMBO_LETTERS, Word, WordList};
 
 use crate::combos::{Progress, Search, Task};
 use crate::loader::{LoadFailure, LoadResult};
@@ -30,6 +30,17 @@ pub enum View<'a> {
     /// There are words, but the filters hide all of them.
     AllFiltered,
     Results,
+}
+
+/// The mods that match the selected tower or harvester, each in the game's order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MatchingMods {
+    /// The hand can spell these from the letters left after the building itself.
+    pub with_building: Vec<usize>,
+    /// The hand can spell these only if the building does not need its letters any more.
+    pub once_built: Vec<usize>,
+    /// The hand cannot spell these.
+    pub others: Vec<usize>,
 }
 
 /// What is listed. All but the last are about the hand.
@@ -397,6 +408,31 @@ impl State {
         self.words().get(self.selected()?)
     }
 
+    /// The mods that match the selected word. `None` if it is a mod itself.
+    pub fn matching_mods(&self) -> Option<MatchingMods> {
+        let (Data::Ready(list), Some(building)) = (&self.data, self.selected()) else {
+            return None;
+        };
+        let words = list.words();
+        let word = words.get(building).filter(|w| w.unit.kind != Kind::Mod)?;
+        let hand = self.hand_letters();
+        let can_build = word.letters.fits_in(&hand);
+        let left = hand.minus(&word.letters);
+        let mut found = MatchingMods::default();
+        for index in list.matching_mods(building) {
+            let letters = &words[index].letters;
+            let group = if can_build && letters.fits_in(&left) {
+                &mut found.with_building
+            } else if letters.fits_in(&hand) {
+                &mut found.once_built
+            } else {
+                &mut found.others
+            };
+            group.push(index);
+        }
+        Some(found)
+    }
+
     /// Selects a word, or clears the selection if it is already selected.
     pub fn toggle_selected(&mut self, index: usize) {
         let selected = (self.selected() != Some(index)).then_some(index);
@@ -437,8 +473,11 @@ pub mod tests {
 
     /// The game's real words, loaded once for all tests.
     pub static LIST: LazyLock<WordList> = LazyLock::new(|| {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../words");
-        WordList::load(&folder).expect("the repo's words folder should have the game's word files")
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../game-data");
+        let list = WordList::load(&folder);
+        let mut list = list.expect("the repo's game-data folder should have the game's word files");
+        crate::loader::set_matching_mods(&mut list);
+        list
     });
 
     pub fn ready(hand: &str) -> State {
@@ -836,6 +875,44 @@ pub mod tests {
         state.play_selected();
         assert_eq!(state.last_played(), Some("cat"));
         assert_eq!(state.letter_count(), 7);
+    }
+
+    /// The matching mods of a word: with the building, once it is built, and how many others.
+    fn matching(hand: &str, word: &str) -> (Vec<String>, Vec<String>, usize) {
+        let mut state = ready(hand);
+        look_up(&mut state, word);
+        select(&mut state, word);
+        let found = state.matching_mods().expect("it should be a building");
+        let names = |list: Vec<usize>| -> Vec<String> {
+            let names = list.into_iter().map(|i| state.words()[i].unit.word.clone());
+            names.collect()
+        };
+        (
+            names(found.with_building),
+            names(found.once_built),
+            found.others.len(),
+        )
+    }
+
+    #[test]
+    fn matching_mods_are_told_apart_by_the_letters_they_would_use() {
+        let none = Vec::<String>::new;
+        let bouncy = || vec!["bouncy".to_owned()];
+        // The game lists white, jumping, inflatable and bouncy. Both words need the C.
+        assert_eq!(matching("castlebouncy", "castle"), (bouncy(), none(), 3));
+        assert_eq!(matching("castlebouny", "castle"), (none(), bouncy(), 3));
+        // The hand cannot spell the building, so only the whole hand counts.
+        assert_eq!(matching("bouncy", "castle"), (none(), bouncy(), 3));
+        assert_eq!(matching("castle", "castle"), (none(), none(), 4));
+        assert_eq!(matching("", "castle"), (none(), none(), 4));
+    }
+
+    #[test]
+    fn a_mod_has_no_matching_mods() {
+        let mut state = ready("bouncy");
+        assert_eq!(state.matching_mods(), None);
+        select(&mut state, "bouncy");
+        assert_eq!(state.matching_mods(), None);
     }
 
     #[test]

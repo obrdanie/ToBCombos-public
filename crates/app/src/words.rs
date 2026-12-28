@@ -6,7 +6,7 @@ use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 const FILES: [&str; 3] = ["units.json", "blacklist.txt", "cursed_words.txt"];
 /// Where the word files are inside this repo, which is the app's own folder under `cargo run`.
-const INSIDE_REPO: &str = "words";
+const INSIDE_REPO: &str = "game-data";
 /// Where the word files are inside the game's folder.
 const INSIDE_GAME: &str = r"TowersOfBabble_Data\StreamingAssets";
 /// Where the game is inside a Steam library.

@@ -1,5 +1,5 @@
 //! Where the app's files are. They are all in one folder that the user can see, so the program can
-//! be moved or deleted together with them. The game's word files are looked for in `words`.
+//! be moved or deleted together with them. The game's word files are looked for in `game-data`.
 
 use std::io;
 use std::path::{Path, PathBuf};

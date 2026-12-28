@@ -1,7 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
-# The game's word files stay exactly as they are in the game.
-/words/units.json -text -diff
-/words/blacklist.txt -text
-/words/cursed_words.txt -text
+# The game's files stay exactly as they are in the game.
+/game-data/units.json -text -diff
+/game-data/blacklist.txt -text
+/game-data/cursed_words.txt -text
+/game-data/mod_matches.txt -text

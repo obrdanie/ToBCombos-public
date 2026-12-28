@@ -1,13 +1,14 @@
-//! Checks against the game's real word files, which are in the repo's `words` folder.
+//! Checks against the game's real word files, which are in the repo's `game-data` folder.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use tob_core::{Kind, WordList};
 
 static LIST: LazyLock<WordList> = LazyLock::new(|| {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../words");
-    WordList::load(&folder).expect("the repo's words folder should have the game's word files")
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../game-data");
+    WordList::load(&folder).expect("the repo's game-data folder should have the game's word files")
 });
 
 fn solve(hand: &str) -> Vec<&'static str> {
@@ -74,6 +75,43 @@ fn words_are_found_by_a_part_of_them() {
         let slow: Vec<_> = slow.filter(|(_, w)| w.unit.word.contains(text)).collect();
         assert!(found == slow, "{text:?}");
     }
+}
+
+#[test]
+fn matching_mods_are_those_in_the_games_list() {
+    let text = include_str!("../../../game-data/mod_matches.txt");
+    let mut list = LIST.clone();
+    let count = |list: &WordList| -> usize {
+        let buildings = 0..list.words().len();
+        buildings.map(|i| list.matching_mods(i).count()).sum()
+    };
+    assert_eq!(count(&list), 0);
+    list.set_matching_mods(text);
+
+    let kinds: HashMap<_, _> = LIST
+        .words()
+        .iter()
+        .map(|w| (&*w.unit.word, w.unit.kind))
+        .collect();
+    let is_mod = |word: &str| kinds.get(word).map(|&kind| kind == Kind::Mod);
+    let mut expected: HashMap<&str, Vec<&str>> = HashMap::new();
+    for line in text.lines() {
+        let mut words = line.split(['\t', ' ']);
+        let building = words.next().unwrap();
+        if is_mod(building) == Some(false) {
+            let mods = words.filter(|word| is_mod(word) == Some(true));
+            expected.insert(building, mods.collect());
+        }
+    }
+    for (index, word) in list.words().iter().enumerate() {
+        let mods = list.matching_mods(index);
+        let mods: Vec<_> = mods.map(|i| &*list.words()[i].unit.word).collect();
+        let wanted = expected.remove(&*word.unit.word).unwrap_or_default();
+        assert_eq!(mods, wanted, "{}", word.unit.word);
+    }
+    assert!(expected.is_empty());
+    // The whole file has 47,176. The rest are for words that cannot be played or are of another kind.
+    assert!((46_000..47_176).contains(&count(&list)));
 }
 
 #[test]

@@ -15,8 +15,8 @@ const LIMIT: usize = 200;
 const TIME: Duration = Duration::from_secs(4);
 
 fn main() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../words");
-    let list = WordList::load(&folder).expect("the repo's words folder is needed");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../game-data");
+    let list = WordList::load(&folder).expect("the repo's game-data folder is needed");
     let hand: String = std::env::args().skip(1).collect();
     if !hand.is_empty() {
         print!("{}", search(&list, &hand, true));

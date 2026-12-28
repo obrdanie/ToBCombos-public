@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -99,6 +100,15 @@ pub struct WordList {
     /// [`LetterCounts::used`] for each word. Kept apart because most words are ruled out by
     /// this alone, and reading a small list is much faster than reading every `Word`.
     used: Vec<u32>,
+    matching: MatchingMods,
+}
+
+/// Which mods match which buildings. Words are numbers here, which are positions in the list.
+#[derive(Debug, Clone, Default)]
+struct MatchingMods {
+    /// Where each building's mods are in `mods`.
+    places: HashMap<u32, Range<u32>>,
+    mods: Vec<u32>,
 }
 
 impl WordList {
@@ -145,7 +155,48 @@ impl WordList {
                 .then_with(|| a.unit.word.cmp(&b.unit.word))
         });
         let used = words.iter().map(|word| word.letters.used()).collect();
-        Self { words, used }
+        Self {
+            words,
+            used,
+            matching: MatchingMods::default(),
+        }
+    }
+
+    /// Sets which mods match which buildings, from the text of `mod_matches.txt`. Each line has a
+    /// word, a tab, and its mods with spaces between them. Pairs that are not a playable tower or
+    /// harvester with a playable mod are left out.
+    pub fn set_matching_mods(&mut self, text: &str) {
+        let numbers = (0u32..).zip(&self.words);
+        let numbers: HashMap<&str, (u32, Kind)> = numbers
+            .map(|(number, word)| (word.unit.word.as_str(), (number, word.unit.kind)))
+            .collect();
+        let mut matching = MatchingMods::default();
+        for (word, mods) in text.lines().filter_map(|line| line.split_once('\t')) {
+            let building = numbers.get(word).filter(|(_, kind)| *kind != Kind::Mod);
+            let Some(&(building, _)) = building else {
+                continue;
+            };
+            let start = matching.mods.len() as u32;
+            let mods = mods.split(' ').filter_map(|name| numbers.get(name));
+            let mods = mods.filter(|(_, kind)| *kind == Kind::Mod);
+            matching.mods.extend(mods.map(|&(number, _)| number));
+            let place = start..matching.mods.len() as u32;
+            if !place.is_empty() {
+                matching.places.insert(building, place);
+            }
+        }
+        self.matching = matching;
+    }
+
+    /// The mods that the game lists as matching a tower or harvester, in the game's order. Both
+    /// are positions in [`Self::words`].
+    pub fn matching_mods(&self, building: usize) -> impl Iterator<Item = usize> {
+        let place = u32::try_from(building).ok();
+        let place = place.and_then(|building| self.matching.places.get(&building));
+        let mods = place.map_or(&[][..], |place| {
+            &self.matching.mods[place.start as usize..place.end as usize]
+        });
+        mods.iter().map(|&number| number as usize)
     }
 
     /// All playable words, in the default order.

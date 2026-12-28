@@ -1,18 +1,21 @@
-//! Gives the `.exe` its icon and version number, and makes the word list small enough to build in.
+//! Gives the `.exe` its icon and version number, and makes the game's lists small enough to build in.
 
 use std::path::Path;
 use std::{env, fs, io};
 
 use flate2::{Compression, write::ZlibEncoder};
 
-/// The game's own file, in the repo's `words` folder.
-const UNITS: &str = "../../words/units.json";
+/// The game's own lists, in the repo's `game-data` folder.
+const PACKED: [&str; 2] = ["units.json", "mod_matches.txt"];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed={UNITS}");
-    if let Err(error) = pack_units() {
-        panic!("units.json, from the game's folder, could not be packed: {error}");
+    for name in PACKED {
+        let file = Path::new("../../game-data").join(name);
+        println!("cargo:rerun-if-changed={}", file.display());
+        if let Err(error) = pack(&file, name) {
+            panic!("{name}, from the game-data folder, could not be packed: {error}");
+        }
     }
 
     println!("cargo:rerun-if-changed=icon/icon.ico");
@@ -29,11 +32,11 @@ fn main() {
     }
 }
 
-fn pack_units() -> io::Result<()> {
+fn pack(file: &Path, name: &str) -> io::Result<()> {
     let folder = env::var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?;
-    let packed = fs::File::create(Path::new(&folder).join("units.json.zlib"))?;
+    let packed = fs::File::create(Path::new(&folder).join(format!("{name}.zlib")))?;
     let mut encoder = ZlibEncoder::new(packed, Compression::best());
-    io::copy(&mut fs::File::open(UNITS)?, &mut encoder)?;
+    io::copy(&mut fs::File::open(file)?, &mut encoder)?;
     encoder.finish()?;
     Ok(())
 }
