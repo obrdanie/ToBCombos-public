@@ -21,10 +21,7 @@ pub fn details(unit: &Unit) -> Vec<(&'static str, String)> {
     let two_decimals = |value: f64| (value * 100.0).round() / 100.0;
     let numbers = [
         ("Damage", unit.damage),
-        (
-            "Damage per second",
-            unit.damage_per_second().map(two_decimals),
-        ),
+        ("Damage/s", unit.damage_per_second().map(two_decimals)),
         ("Range", unit.range),
         ("Attack interval", unit.attack_interval),
         ("Health", unit.health),
@@ -179,7 +176,7 @@ mod tests {
                 ("Scrabble score", "3"),
                 ("Budget", "9.5"),
                 ("Damage", "14.1"),
-                ("Damage per second", "14.1"),
+                ("Damage/s", "14.1"),
                 ("Range", "4"),
                 ("Attack interval", "1"),
                 ("Health", "60"),

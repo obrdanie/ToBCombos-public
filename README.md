@@ -31,7 +31,8 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
 
 ## Using it
 
-- **Scan** does the same as F8. To use another key, click **Change key** and press the one you want.
+- **Scan** does the same as F8. To use another key, open the **•••** menu, click
+  **Change scan key** and press the one you want.
 - **Your hand** can also be typed in, without the game running.
 - **Point at a word** to see which of your letters it uses.
 - **Effect**, in the list, is what a word does, such as *splash*, or what a harvester gathers, such as
@@ -65,7 +66,7 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
   at one to see its letters in your hand and what it does. The list is the game's own, but short: other mods
   may also give a bonus.
 - **Sort** the list by length, A–Z, Scrabble score, damage, damage per second, range, health or harvest
-  rate. Damage per second leaves out crits and other abilities.
+  rate. Damage per second, shown as **Damage/s**, leaves out crits and other abilities.
 - **Tower, Harvester and Mod** show or hide each kind of word.
 - **Filters** has the rest. Filters also apply to combos and to one more letter. Scroll down in it to see them all. In a wide window it is always open, at
   the side.
@@ -74,7 +75,8 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
 - **Hide cursed** leaves cursed words out, and **Only cursed** shows nothing else.
 - **Repeated letters, First letter and Last letter** help on levels that limit your words. Y counts as a
   consonant. **Quest pattern** finds palindromes and other words that quests ask for.
-- **Always on top**, at the bottom right, keeps the list visible over the game.
+- **Always on top**, in the **•••** menu, keeps the list visible over the game. The menu can also save a
+  screenshot of the game.
 
 <p align="center">
   <img src="docs/word-details.png" width="440" alt="The ToBCombos window, with the word overhang selected, its letters picked out in the hand, and its stats at the bottom">

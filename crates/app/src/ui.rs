@@ -32,8 +32,8 @@ use crate::theme::{
     SURFACE, TEXT, TITLE, WORD, bold, entrance, regular,
 };
 use crate::widgets::{
-    Art, HandLook, MARKER_SIZE, chevron, chip, filters_button, hand_field, paint_marker,
-    paint_tile, primary_button, quiet_button, scan_button, tab, tile_art, word_tiles,
+    Art, HandLook, MARKER_SIZE, chip, filters_button, hand_field, paint_marker, paint_tile,
+    primary_button, quiet_button, scan_button, tab, tile_art, word_tiles,
 };
 use crate::words::{Places, in_or_below};
 
@@ -42,9 +42,12 @@ use crate::words::{Places, in_or_below};
 const SAVE_DELAY: Duration = Duration::from_secs(1);
 /// From this width, the filters and the word's stats are in a panel at the side.
 const WIDE: f32 = 760.0;
-/// Room for the choice of order.
-const SORT_WIDTH: f32 = 190.0;
-const COMBO_ORDER_WIDTH: f32 = 140.0;
+/// Room for the longest choice of order. With less, it is shortened.
+const SORT_WIDTH: f32 = 200.0;
+/// Height of the line above the list, with the number of words and their order.
+const SLIM: f32 = 24.0;
+/// Room for the game's status, next to the Scan button.
+const STATUS_WIDTH: f32 = 130.0;
 const ROW_HEIGHT: f32 = 28.0;
 /// Height of a row that also says which letters are missing, on a second line.
 const TALL_ROW_HEIGHT: f32 = 40.0;
@@ -53,6 +56,11 @@ const THREE_BUTTONS: f32 = 270.0;
 /// From this width, there is room for the full names of all tabs.
 const FULL_TAB_NAMES: f32 = 400.0;
 const HEADING_HEIGHT: f32 = 36.0;
+/// Room for "No mods noted" and "Remove" after a building's name.
+const NOTE_AND_REMOVE: f32 = 170.0;
+/// The label of the menu.
+const MORE: &str = "•••";
+const DAMAGE_NOTE: &str = "Damage per second leaves out crits and other abilities.";
 /// How much higher the first word is, which is drawn larger.
 const BEST_EXTRA: f32 = 18.0;
 /// How many seconds the name of a saved screenshot is shown.
@@ -272,9 +280,16 @@ impl App {
         self.refresh();
         self.prepare(ui);
 
-        Panel::bottom("status")
-            .frame(panel_frame(SURFACE, 4))
-            .show(ui, |ui| self.status_row(ui));
+        let notices = self.notices(ui);
+        if !notices.is_empty() {
+            Panel::bottom("notices")
+                .frame(panel_frame(SURFACE, 8))
+                .show(ui, |ui| {
+                    for (text, color) in notices {
+                        ui.colored_label(color, text);
+                    }
+                });
+        }
         if wide {
             let width = (ui.available_width() * 0.32).clamp(300.0, 400.0);
             Panel::right("side")
@@ -289,7 +304,7 @@ impl App {
             let filters_height = (ui.available_height() * 0.5).max(80.0);
             Panel::top("controls")
                 .show_separator_line(false)
-                .frame(panel_frame(INK, 10))
+                .frame(panel_frame(INK, 6))
                 .show(ui, |ui| {
                     self.controls(ui, &scan, (!wide).then_some(filters_height))
                 });
@@ -301,7 +316,7 @@ impl App {
         }
         if !wide && self.state.selected_word().is_some() {
             // Leaves some of the list in view.
-            let max_height = (ui.available_height() * 0.6 - 24.0).max(60.0);
+            let max_height = (ui.available_height() * 0.66 - 24.0).max(60.0);
             Panel::bottom("details")
                 .frame(panel_frame(SURFACE, 12))
                 .show(ui, |ui| {
@@ -333,20 +348,6 @@ impl App {
 
     /// The letters and how to get them. This is what the rest of the window depends on.
     fn hand_panel(&mut self, ui: &mut Ui, scan: &ScanState, wide: bool) {
-        let label = ui
-            .horizontal(|ui| {
-                let label = ui.label(RichText::new("Your hand").font(bold(WORD)));
-                let count = self.state.letter_count();
-                if count > 0 {
-                    let plural = if count == 1 { "" } else { "s" };
-                    ui.weak(format!("{count} letter{plural}"));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.game_status(ui);
-                });
-                label
-            })
-            .inner;
         if wide {
             // The buttons go first, from the right, and the letters get the space that is left.
             let height = 56.0;
@@ -355,42 +356,39 @@ impl App {
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     ui.set_min_height(height);
+                    self.more_menu(ui);
                     self.clear_button(ui);
-                    self.key_buttons(ui);
+                    self.hand_status(ui, STATUS_WIDTH);
                     self.scan_button(ui, scan);
                     ui.add_space(4.0);
                     ui.allocate_ui_with_layout(
                         vec2(ui.available_width(), height),
                         Layout::top_down(Align::Min),
-                        |ui| self.letters(ui, label.id, scan),
+                        |ui| self.letters(ui, scan),
                     );
                 },
             );
         } else {
-            self.letters(ui, label.id, scan);
+            self.letters(ui, scan);
             ui.horizontal(|ui| {
                 self.scan_button(ui, scan);
-                self.key_buttons(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.more_menu(ui);
                     self.clear_button(ui);
+                    self.hand_status(ui, ui.available_width());
                 });
             });
         }
         self.unsure_row(ui);
         self.undo_row(ui);
         self.mod_question(ui);
-        if self.hotkey.is_choosing() {
-            ui.colored_label(AMBER, "Press the new scan key…");
-        }
-        for problem in [self.hotkey.error().map(str::to_owned), scan_problem(scan)]
-            .into_iter()
-            .flatten()
-        {
+        self.key_row(ui);
+        if let Some(problem) = scan_problem(scan) {
             ui.colored_label(CORAL, problem);
         }
     }
 
-    fn letters(&mut self, ui: &mut Ui, label: egui::Id, scan: &ScanState) {
+    fn letters(&mut self, ui: &mut Ui, scan: &ScanState) {
         // The word under the pointer, or else the selected one, is picked out in the hand.
         let words = self.state.words();
         let word = self.hovered.or(self.state.selected());
@@ -402,7 +400,10 @@ impl App {
             scanning: scan.scanning,
             since: self.hand_since,
         };
-        let letters = hand_field(ui, &mut self.state.query.hand, &look).labelled_by(label);
+        let letters = hand_field(ui, &mut self.state.query.hand, &look);
+        // For screen readers. The letters speak for themselves.
+        ui.ctx()
+            .accesskit_node_builder(letters.id, |node| node.set_label("Your hand"));
         if std::mem::take(&mut self.focus_letters) {
             letters.request_focus();
         }
@@ -436,23 +437,88 @@ impl App {
         }
     }
 
-    fn key_buttons(&mut self, ui: &mut Ui) {
+    /// Shown while a scan key is being chosen, or if it cannot be used.
+    fn key_row(&mut self, ui: &mut Ui) {
         if self.hotkey.is_choosing() {
-            if quiet_button(ui, "Cancel").clicked() {
-                self.hotkey.cancel();
-            }
-        } else if quiet_button(ui, "Change key").clicked() {
-            self.hotkey.choose();
-            ui.memory_mut(|memory| memory.stop_text_input());
+            ui.horizontal(|ui| {
+                ui.colored_label(AMBER, "Press the new scan key…");
+                if quiet_button(ui, "Cancel").clicked() {
+                    self.hotkey.cancel();
+                }
+            });
+        } else if let Some(problem) = self.hotkey.error().map(str::to_owned) {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(CORAL, problem);
+                if quiet_button(ui, "Change key").clicked() {
+                    self.choose_key(ui);
+                }
+            });
         }
     }
 
-    /// Whether the game can be scanned. Drawn from right to left.
+    fn choose_key(&mut self, ui: &Ui) {
+        self.hotkey.choose();
+        ui.memory_mut(|memory| memory.stop_text_input());
+        ui.ctx().request_repaint();
+    }
+
+    /// Things that are rarely needed.
+    fn more_menu(&mut self, ui: &mut Ui) {
+        let button = egui::Button::new(RichText::new(MORE).color(MUTED))
+            .fill(Color32::TRANSPARENT)
+            .min_size(vec2(CONTROL, CONTROL));
+        ui.spacing_mut().button_padding.x = 6.0;
+        let (menu, _) = MenuButton::from_button(button).ui(ui, |ui| {
+            if ui
+                .checkbox(&mut self.always_on_top, "Always on top")
+                .changed()
+            {
+                let level = if self.always_on_top {
+                    WindowLevel::AlwaysOnTop
+                } else {
+                    WindowLevel::Normal
+                };
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::WindowLevel(level));
+            }
+            if ui.button("Change scan key").clicked() {
+                self.choose_key(ui);
+            }
+            ui.separator();
+            let save = egui::Button::new("Save screenshot");
+            if ui.add_enabled(!self.game.is_saving(), save).clicked() {
+                self.game.save_screenshot();
+            }
+            if ui.button("Open screenshots folder").clicked() {
+                self.open_problem = open_folder(&self.captures).err();
+            }
+        });
+        menu.widget_info(|| WidgetInfo::labeled(Role::Button, true, "More"));
+        menu.on_hover_text("Always on top, scan key and screenshots");
+    }
+
+    /// Whether the game can be scanned, and below it how many letters there are.
+    fn hand_status(&self, ui: &mut Ui, width: f32) {
+        const LINE_HEIGHT: f32 = 16.0;
+        let count = self.state.letter_count();
+        let lines = if count > 0 { 2.0 } else { 1.0 };
+        let size = vec2(width, lines * LINE_HEIGHT);
+        ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().interact_size.y = LINE_HEIGHT;
+            ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+            ui.horizontal(|ui| self.game_status(ui));
+            if count > 0 {
+                let plural = if count == 1 { "" } else { "s" };
+                let text = format!("{count} letter{plural}");
+                ui.label(RichText::new(text).size(SMALL).color(MUTED));
+            }
+        });
+    }
+
     fn game_status(&self, ui: &mut Ui) {
         let (found, text) = (self.game.is_found(), self.game.status_text());
         let color = if found { GOOD } else { MUTED };
-        let text = RichText::new(text).size(SMALL).color(MUTED);
-        ui.add(egui::Label::new(text).truncate());
         let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
         if found {
             ui.painter().circle_filled(dot.center(), 4.0, color);
@@ -460,6 +526,8 @@ impl App {
             let edge = Stroke::new(1.5, color);
             ui.painter().circle_stroke(dot.center(), 3.0, edge);
         }
+        let text = RichText::new(text).size(SMALL).color(MUTED);
+        ui.add(egui::Label::new(text).truncate());
     }
 
     /// Offers the likely letters for tiles that were not read for certain.
@@ -591,30 +659,33 @@ impl App {
         }
     }
 
-    /// The number of words, and how the list is sorted and narrowed. Without `filters_height`, the
-    /// filters are somewhere else.
+    /// How the list is narrowed and sorted, and the number of words right above it. Without
+    /// `filters_height`, the filters are somewhere else.
     fn controls(&mut self, ui: &mut Ui, scan: &ScanState, filters_height: Option<f32>) {
         self.tabs(ui);
+        if self.state.tab == Tab::Board {
+            // The rest is about lists of words.
+            return self.board_controls(ui);
+        }
+        if self.state.tab == Tab::LookUp {
+            self.look_up_field(ui);
+            // Shows the number of words for what was just typed.
+            self.prepare(ui);
+            self.look_up_note(ui);
+        }
+        self.filter_row(ui, filters_height);
         let old = is_old(scan);
         match self.state.tab {
             Tab::Words => self.word_controls(ui, old),
+            Tab::LookUp => self.word_controls(ui, false),
             Tab::Combos => self.combo_controls(ui, old),
-            Tab::Letters => {
-                ui.horizontal(|ui| {
-                    ui.weak("How many words one more letter would add");
-                    old_mark(ui, old);
-                });
-            }
-            Tab::LookUp => {
-                self.look_up_field(ui);
-                // Shows the number of words for what was just typed.
-                self.prepare(ui);
-                self.word_controls(ui, false);
-                self.look_up_note(ui);
-            }
-            // The rest is about lists of words.
-            Tab::Board => return self.board_controls(ui),
+            // The titles of the list say what it is.
+            Tab::Letters => old_mark(ui, old),
+            Tab::Board => {}
         }
+    }
+
+    fn filter_row(&mut self, ui: &mut Ui, filters_height: Option<f32>) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let kinds = &mut self.state.query.filters.kinds;
@@ -698,11 +769,10 @@ impl App {
     fn look_up_note(&self, ui: &mut Ui) {
         let found = self.state.found();
         let text = found.text.to_uppercase();
+        if text.is_empty() {
+            return;
+        }
         let (note, color) = match (found.playable, found.listed) {
-            _ if text.is_empty() => {
-                let note = "All words of the game, whatever is in your hand.";
-                (note.to_owned(), MUTED)
-            }
             (true, true) => (format!("{text} is a playable word."), GOOD),
             (true, false) => {
                 let note = format!("{text} is a playable word, but the filters hide it.");
@@ -723,24 +793,15 @@ impl App {
 
     fn word_controls(&mut self, ui: &mut Ui, old: bool) {
         let sort = self.state.query.sort;
-        let mut stacked = false;
-        ui.horizontal(|ui| {
+        slim_line(ui, |ui| {
             self.count(ui, old);
-            stacked = ui.available_width() < SORT_WIDTH;
-            if !stacked {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    sort_choice(ui, &mut self.state.query.sort);
-                });
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                align_with_edge(ui);
+                sort_choice(ui, &mut self.state.query.sort);
+            });
         });
-        if stacked {
-            sort_choice(ui, &mut self.state.query.sort);
-        }
         if self.state.query.sort != sort {
             self.list_since = ui.input(|input| input.time);
-        }
-        if self.state.query.sort == Sort::DamagePerSecond {
-            damage_note(ui);
         }
     }
 
@@ -756,20 +817,14 @@ impl App {
         // Nothing is searched for while there are no words to use.
         let active = self.state.view() == View::Results && !self.state.too_long_for_combos();
         let best = best.unwrap_or_else(|| "Combos".to_owned());
-        let mut stacked = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(best).font(bold(TITLE)));
+        slim_line(ui, |ui| {
+            ui.label(RichText::new(best).font(bold(BODY)));
             old_mark(ui, old);
-            stacked = ui.available_width() < COMBO_ORDER_WIDTH;
-            if !stacked {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    combo_order_choice(ui, &mut self.state.combo_order);
-                });
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                align_with_edge(ui);
+                combo_order_choice(ui, &mut self.state.combo_order);
+            });
         });
-        if stacked {
-            combo_order_choice(ui, &mut self.state.combo_order);
-        }
         if active {
             let note = match progress {
                 Progress::Searching if self.state.combos_just_began() => String::new(),
@@ -808,12 +863,8 @@ impl App {
     fn count(&self, ui: &mut Ui, old: bool) {
         let results = self.state.results();
         let mut job = LayoutJob::default();
-        let big = TextFormat::simple(bold(HERO), TEXT);
-        let small = TextFormat {
-            // Puts both sizes on the same baseline.
-            line_height: Some(HERO),
-            ..TextFormat::simple(regular(BODY), MUTED)
-        };
+        let big = TextFormat::simple(bold(BODY), TEXT);
+        let small = TextFormat::simple(regular(BODY), MUTED);
         job.append(&grouped(results.shown), 0.0, big);
         let rest = if results.shown == results.total {
             " words".to_owned()
@@ -1096,14 +1147,12 @@ impl App {
                 }
             });
         }
+        // The stats come before the mods, which can be many.
+        stats(ui, &details(&word.unit));
         if let Some(found) = self.state.matching_mods() {
             mod_letters = matching_mods(ui, word, &found, self.state.words(), &hand);
         } else if !self.state.board().buildings.is_empty() {
             matching_buildings(ui, &self.state, &word.unit.word);
-        }
-        stats(ui, &details(&word.unit));
-        if word.unit.damage.is_some() {
-            damage_note(ui);
         }
         self.mod_letters = mod_letters;
         if let Some((filter, on)) = clicked {
@@ -1141,50 +1190,13 @@ impl App {
         }
     }
 
-    /// Things that are rarely needed, and what came of them.
-    fn status_row(&mut self, ui: &mut Ui) {
-        self.notices(ui);
-        ui.horizontal(|ui| {
-            let button = egui::Button::new(RichText::new("Screenshots").color(MUTED))
-                .fill(Color32::TRANSPARENT);
-            // Lines the text up with everything above it.
-            ui.add_space(-ui.spacing().button_padding.x);
-            let (menu, open) = MenuButton::from_button(button).ui(ui, |ui| {
-                let save = egui::Button::new("Save screenshot");
-                if ui.add_enabled(!self.game.is_saving(), save).clicked() {
-                    self.game.save_screenshot();
-                }
-                if ui.button("Open folder").clicked() {
-                    self.open_problem = open_folder(&self.captures).err();
-                }
-            });
-            let tip = menu.rect.right_center() + vec2(-2.0, 0.0);
-            chevron(ui.painter(), tip, f32::from(open.is_none()), MUTED);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if chip(ui, &mut self.always_on_top, "Always on top", None).changed() {
-                    let level = if self.always_on_top {
-                        WindowLevel::AlwaysOnTop
-                    } else {
-                        WindowLevel::Normal
-                    };
-                    ui.ctx()
-                        .send_viewport_cmd(ViewportCommand::WindowLevel(level));
-                }
-            });
-        });
-    }
-
-    fn notices(&mut self, ui: &mut Ui) {
-        for problem in [self.open_problem.as_deref(), self.store.error()]
-            .into_iter()
-            .flatten()
-        {
-            ui.colored_label(CORAL, problem);
-        }
+    /// What came of things in the menu.
+    fn notices(&mut self, ui: &Ui) -> Vec<(String, Color32)> {
+        let problems = [self.open_problem.as_deref(), self.store.error()];
+        let problems = problems.into_iter().flatten();
+        let mut notices: Vec<_> = problems.map(|text| (text.to_owned(), CORAL)).collect();
         match self.game.save_result() {
-            Some(Err(message)) => {
-                ui.colored_label(CORAL, message);
-            }
+            Some(Err(message)) => notices.push((message, CORAL)),
             // Good news goes away by itself.
             Some(Ok(message)) => {
                 let now = ui.input(|input| input.time);
@@ -1194,13 +1206,14 @@ impl App {
                 let since = self.saved.as_ref().map_or(now, |(_, since)| *since);
                 let left = NOTICE_TIME - (now - since);
                 if left > 0.0 {
-                    ui.label(message);
+                    notices.push((message, TEXT));
                     ui.ctx()
                         .request_repaint_after(Duration::from_secs_f64(left));
                 }
             }
             None => {}
         }
+        notices
     }
 
     fn main_area(&mut self, ui: &mut Ui) {
@@ -1349,10 +1362,11 @@ impl App {
         let count = board.buildings.len();
         let empty = board.is_empty();
         let mut clear = false;
-        ui.horizontal(|ui| {
+        slim_line(ui, |ui| {
             let plural = if count == 1 { "" } else { "s" };
             let text = format!("{count} building{plural}");
-            ui.label(RichText::new(text).font(bold(TITLE)));
+            ui.label(RichText::new(text).font(bold(BODY)))
+                .on_hover_text("Only what you noted here, not read from the game.");
             if !empty {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let hint = "For a new level. It can be undone.";
@@ -1361,8 +1375,6 @@ impl App {
                 });
             }
         });
-        let note = "Only what you noted here, not read from the game.";
-        ui.label(RichText::new(note).size(SMALL).color(MUTED));
         if clear {
             self.state.clear_board();
             ui.ctx().request_repaint();
@@ -1376,6 +1388,7 @@ impl App {
             message(ui, Art::Waiting, "Nothing on your board yet", |ui| {
                 ui.weak("Words you mark with \"Played it\" are listed here.");
                 ui.weak("You can also add any word in Look up.");
+                ui.weak("The app cannot see the board in the game.");
             });
             return;
         }
@@ -1888,10 +1901,19 @@ fn building_row(ui: &mut Ui, state: &State, index: usize, change: &mut Option<Bo
         Kind::Tower
     };
     let name = board.name(index);
+    let mut below = None;
     ui.horizontal(|ui| {
         let (dot, _) = ui.allocate_exact_size(vec2(MARKER_SIZE, MARKER_SIZE), Sense::hover());
         paint_marker(ui.painter(), dot.center(), kind);
         ui.label(RichText::new(&name).font(bold(WORD)));
+        // There may be some in the game.
+        let note = RichText::new("No mods noted").size(SMALL).color(MUTED);
+        // Next to the name if there is room, or else below it.
+        if building.mods.is_empty() && ui.available_width() >= NOTE_AND_REMOVE {
+            ui.label(note);
+        } else if building.mods.is_empty() {
+            below = Some(note);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let remove = quiet_button(ui, "Remove");
             let label = format!("Remove {name}");
@@ -1902,10 +1924,10 @@ fn building_row(ui: &mut Ui, state: &State, index: usize, change: &mut Option<Bo
             }
         });
     });
-    if building.mods.is_empty() {
-        // There may be some in the game.
-        ui.label(RichText::new("No mods noted").size(SMALL).color(MUTED));
-    } else {
+    if let Some(note) = below {
+        ui.label(note);
+    }
+    if !building.mods.is_empty() {
         board_mods(ui, state, Some(index), change);
     }
 }
@@ -2003,9 +2025,14 @@ fn capitalized(text: &str) -> String {
     text
 }
 
-fn damage_note(ui: &mut Ui) {
-    let text = "Damage per second leaves out crits and other abilities.";
-    ui.label(RichText::new(text).size(SMALL).color(MUTED));
+/// The line right above a list. What is on it looks lighter than the buttons above it.
+fn slim_line(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = SLIM;
+        ui.spacing_mut().button_padding = vec2(8.0, 2.0);
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        ui.horizontal(show);
+    });
 }
 
 fn panel_frame(fill: Color32, vertical: i8) -> Frame {
@@ -2022,20 +2049,33 @@ fn old_mark(ui: &mut Ui, old: bool) {
     }
 }
 
+/// Lines up the text of a button without a background with what is above and below it.
+fn align_with_edge(ui: &mut Ui) {
+    ui.add_space(-ui.spacing().button_padding.x);
+}
+
 fn combo_order_choice(ui: &mut Ui, order: &mut ComboOrder) {
-    choice(ui, "combo order", COMBO_ORDER_WIDTH, order, &COMBO_ORDERS);
+    choice(ui, "combo order", 0.0, order, &COMBO_ORDERS);
 }
 
 fn sort_choice(ui: &mut Ui, sort: &mut Sort) {
-    ComboBox::from_id_salt("sort")
-        .width(SORT_WIDTH)
+    let text = match *sort {
+        sort if ui.available_width() >= SORT_WIDTH => format!("Sort: {}", sort_name(sort)),
+        Sort::DamagePerSecond => "Damage/s".to_owned(),
+        sort => sort_name(sort).to_owned(),
+    };
+    let list = ComboBox::from_id_salt("sort")
+        .width(0.0)
         .height(320.0)
-        .selected_text(format!("Sort: {}", sort_name(*sort)))
+        .selected_text(text)
         .show_ui(ui, |ui| {
             for choice in Sort::ALL {
                 ui.selectable_value(sort, choice, sort_name(choice));
             }
         });
+    if *sort == Sort::DamagePerSecond {
+        list.response.on_hover_text(DAMAGE_NOTE);
+    }
 }
 
 fn sort_name(sort: Sort) -> &'static str {
@@ -2100,8 +2140,11 @@ fn stats(ui: &mut Ui, stats: &[(&str, String)]) {
     for (index, (offset, name, value)) in cells.into_iter().enumerate() {
         let place = Rect::from_min_size(rect.min + offset, vec2(step - GAP, HEIGHT));
         let text = format!("{}: {}", name.text(), value.text());
-        ui.interact(place, ui.scope_id().with(("stat", index)), Sense::hover())
-            .widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+        let response = ui.interact(place, ui.scope_id().with(("stat", index)), Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+        if name.text() == "Damage/s" {
+            response.on_hover_text(DAMAGE_NOTE);
+        }
         let below = place.min + vec2(0.0, name.size().y + 1.0);
         ui.painter().galley(place.min, name, MUTED);
         ui.painter().galley(below, value, TEXT);
@@ -2630,7 +2673,10 @@ mod tests {
     fn always_on_top_can_be_turned_on_and_off() {
         let ctx = egui::Context::default();
         let mut app = app("");
+        // The panel only has its full height in the second frame.
+        run(&ctx, &mut app, vec![]);
         for level in [WindowLevel::AlwaysOnTop, WindowLevel::Normal] {
+            click(&ctx, &mut app, MORE);
             let output = click(&ctx, &mut app, "Always on top");
             let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
             assert!(commands.contains(&ViewportCommand::WindowLevel(level)));
@@ -2818,10 +2864,11 @@ mod tests {
     fn the_game_status_and_a_failed_save_are_shown() {
         let ctx = egui::Context::default();
         let mut app = app("");
+        run(&ctx, &mut app, vec![]);
         app.game.receive(Event::Status(Status::NotRunning));
         assert!(has_text(&run(&ctx, &mut app, vec![]), "Game not running"));
 
-        click(&ctx, &mut app, "Screenshots");
+        click(&ctx, &mut app, MORE);
         click(&ctx, &mut app, "Save screenshot");
         assert!(app.game.is_saving());
         app.game.receive(Event::RequestFailed(Status::NotRunning));
@@ -2885,7 +2932,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app("");
         run(&ctx, &mut app, vec![]);
-        click(&ctx, &mut app, "Change key");
+        click(&ctx, &mut app, MORE);
+        click(&ctx, &mut app, "Change scan key");
         let key = egui::Event::Key {
             key: egui::Key::F9,
             physical_key: None,
@@ -3373,6 +3421,9 @@ mod tests {
 
     #[test]
     fn matching_mods_are_listed_by_the_letters_they_would_use() {
+        // Each window is drawn once before the click, because the list only has its place once the
+        // panels above it have their full height. The mods come after the stats, so it is a little
+        // taller than usual.
         let after = "Matching mods, spelled along with CASTLE:";
         let built = "Matching mods, only if CASTLE is already built:";
         for (hand, shown) in [
@@ -3382,7 +3433,10 @@ mod tests {
             ("castle", [false, false]),
         ] {
             let ctx = egui::Context::default();
-            let mut app = looking_up(hand, "CASTLE");
+            // In capitals, so that the hand is not clicked instead of the word.
+            let mut app = looking_up(&hand.to_uppercase(), "CASTLE");
+            app.window = window(440.0, 800.0);
+            run(&ctx, &mut app, vec![]);
             click(&ctx, &mut app, "castle");
             // The details only have their full height in the second frame.
             run(&ctx, &mut app, vec![]);
@@ -3398,6 +3452,8 @@ mod tests {
         // Without a hand, all of them are shown at once.
         let ctx = egui::Context::default();
         let mut app = looking_up("", "CASTLE");
+        app.window = window(440.0, 800.0);
+        run(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, "castle");
         // The details only have their full height in the second frame.
         run(&ctx, &mut app, vec![]);
@@ -3412,6 +3468,8 @@ mod tests {
         let ctx = egui::Context::default();
         for (hand, letters) in [("castlebouncy", "castlebouncy"), ("xbouncy", "bouncy")] {
             let mut app = looking_up(hand, "CASTLE");
+            app.window = window(440.0, 800.0);
+            run(&ctx, &mut app, vec![]);
             click(&ctx, &mut app, "castle");
             // The details only have their full height in the second frame.
             run(&ctx, &mut app, vec![]);
@@ -3436,6 +3494,7 @@ mod tests {
             for hand in ["", "waterdeepsaltyholyfreshcoldundergroundminings"] {
                 let mut app = looking_up(hand, "WATER");
                 app.window = window(width, 1600.0);
+                run(&ctx, &mut app, vec![]);
                 click(&ctx, &mut app, "water");
                 run(&ctx, &mut app, vec![]);
                 let drawn = texts(&run(&ctx, &mut app, vec![]));
@@ -3443,9 +3502,13 @@ mod tests {
                     .iter()
                     .find(|(text, _)| text.starts_with("Matching mods"));
                 let top = top.unwrap().1.top();
-                let end = drawn.iter().find(|(text, _)| text == "Scrabble score");
-                let end = end.unwrap().1.top();
-                let left = if width >= WIDE { 600.0 } else { 0.0 };
+                let wide = width >= WIDE;
+                let stats = drawn.iter().find(|(text, _)| text == "Scrabble score");
+                assert!(stats.unwrap().1.top() < top);
+                // In a wide window, the filters are below them.
+                let end = drawn.iter().rfind(|(text, _)| wide && text == "Filters");
+                let end = end.map_or(1600.0, |(_, place)| place.top());
+                let left = if wide { 600.0 } else { 0.0 };
                 let shown = drawn.into_iter().filter(|(text, place)| {
                     !text.is_empty()
                         && place.top() >= top
@@ -3837,8 +3900,10 @@ mod tests {
                 let word = words.max_by_key(|word| word.cursed).unwrap();
                 let word = word.unit.word.as_str();
                 let ctx = egui::Context::default();
-                let mut app = looking_up(word, &word.to_uppercase());
+                // In capitals, so that the hand is not clicked instead of the word.
+                let mut app = looking_up(&word.to_uppercase(), &word.to_uppercase());
                 app.window = window(width, 900.0);
+                run(&ctx, &mut app, vec![]);
                 click(&ctx, &mut app, word);
                 run(&ctx, &mut app, vec![]);
                 let drawn = texts(&run(&ctx, &mut app, vec![]));
