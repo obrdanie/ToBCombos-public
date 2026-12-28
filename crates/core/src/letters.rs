@@ -43,10 +43,16 @@ impl LetterCounts {
         letters.map(char::from).collect()
     }
 
+    /// The letters that `hand` lacks to spell this. A letter needed twice can be lacking once or
+    /// twice.
+    pub fn missing_from(&self, hand: &Self) -> Self {
+        self.minus(hand)
+    }
+
     /// The one letter that `hand` lacks to spell this, starting with A at 0. `None` if it lacks
     /// nothing, or more than one.
     pub(crate) fn only_missing(&self, hand: &Self) -> Option<usize> {
-        let missing = self.minus(hand);
+        let missing = self.missing_from(hand);
         let first = missing.0.iter().position(|&count| count > 0)?;
         (missing.total() == 1).then_some(first)
     }
@@ -99,6 +105,19 @@ mod tests {
         assert_eq!(left.text(), "EIN");
         assert_eq!(LetterCounts::new("banana").text(), "AAABNN");
         assert_eq!(LetterCounts::default().text(), "");
+    }
+
+    #[test]
+    fn missing_letters_are_counted() {
+        let missing = |word, hand| {
+            let hand = LetterCounts::new(hand);
+            LetterCounts::new(word).missing_from(&hand).text()
+        };
+        assert_eq!(missing("baby", "ab"), "BY");
+        assert_eq!(missing("baby", ""), "ABBY");
+        assert_eq!(missing("pizzazz", "zzpa"), "IZZ");
+        assert_eq!(missing("letter", "etlx"), "ERT");
+        assert_eq!(missing("letter", "retletter"), "");
     }
 
     #[test]

@@ -12,7 +12,8 @@ use eframe::egui::{
     collapsing_header::CollapsingState, containers::menu::MenuButton, pos2, text::LayoutJob, vec2,
 };
 use tob_core::{
-    Combo, ComboOrder, Effect, Kind, MAX_COMBO_LETTERS, MAX_WORD_LEN, MIN_WORD_LEN, Resource, Word,
+    Combo, ComboOrder, Effect, Kind, LetterCounts, MAX_COMBO_LETTERS, MAX_WORD_LEN, MIN_WORD_LEN,
+    Resource, Word,
 };
 
 use crate::combos::{self, Progress};
@@ -22,7 +23,7 @@ use crate::game::{Game, ScanState};
 use crate::hotkey::Hotkey;
 use crate::loader::{LoadFailure, Loader};
 use crate::log;
-use crate::query::{Filters, LetterRule, Pattern, RepeatRule, Row, Sort};
+use crate::query::{Filters, Group, LetterRule, Pattern, RepeatRule, Row, Sort};
 use crate::settings::{Settings, Store, Window};
 use crate::state::{State, Tab, View};
 use crate::theme::{
@@ -44,9 +45,11 @@ const WIDE: f32 = 760.0;
 const SORT_WIDTH: f32 = 190.0;
 const COMBO_ORDER_WIDTH: f32 = 140.0;
 const ROW_HEIGHT: f32 = 28.0;
+/// Height of a row that also says which letters are missing, on a second line.
+const TALL_ROW_HEIGHT: f32 = 40.0;
 const HEADING_HEIGHT: f32 = 36.0;
-/// Height of the first word, which is drawn larger.
-const BEST_HEIGHT: f32 = 46.0;
+/// How much higher the first word is, which is drawn larger.
+const BEST_EXTRA: f32 = 18.0;
 /// How many seconds the name of a saved screenshot is shown.
 const NOTICE_TIME: f64 = 6.0;
 /// For things that have not happened yet, so that nothing moves on their account.
@@ -71,6 +74,7 @@ pub struct App {
     open_problem: Option<String>,
     always_on_top: bool,
     focus_letters: bool,
+    focus_look_up: bool,
     scroll_to_top: bool,
     /// Whether to scroll to the selected word, which its details may have covered.
     show_selected: bool,
@@ -125,6 +129,7 @@ impl App {
             open_problem: None,
             always_on_top: saved.always_on_top,
             focus_letters: true,
+            focus_look_up: false,
             scroll_to_top: false,
             show_selected: false,
             show_combo: None,
@@ -224,8 +229,23 @@ impl App {
         if let Some(hand) = self.game.take_hand() {
             self.state.set_hand(&hand);
             self.hand_since = ctx.input(|input| input.time);
-            self.list_since = self.hand_since;
-            self.scroll_to_top |= self.state.refresh();
+            self.hand_listed_anew(self.hand_since);
+            self.refresh();
+        }
+    }
+
+    /// Searches again if the hand or the filters changed. Returns whether they did.
+    fn refresh(&mut self) -> bool {
+        let changed = self.state.refresh();
+        // The words looked up are the same for any hand.
+        self.scroll_to_top |= changed && self.state.tab != Tab::LookUp;
+        changed
+    }
+
+    /// Lets the list come in again for another hand, if it depends on the hand.
+    fn hand_listed_anew(&mut self, now: f64) {
+        if self.state.tab != Tab::LookUp {
+            self.list_since = now;
         }
     }
 
@@ -238,7 +258,7 @@ impl App {
             .frame(panel_frame(SURFACE, 12))
             .show(ui, |ui| self.hand_panel(ui, &scan, wide));
         // Search before drawing the rest, so the list never lags behind the letters.
-        self.scroll_to_top |= self.state.refresh();
+        self.refresh();
         self.prepare(ui);
 
         Panel::bottom("status")
@@ -262,8 +282,7 @@ impl App {
                 .show(ui, |ui| {
                     self.controls(ui, &scan, (!wide).then_some(filters_height))
                 });
-            if self.state.refresh() {
-                self.scroll_to_top = true;
+            if self.refresh() {
                 // The number of words was drawn before the filters were.
                 ui.ctx().request_repaint();
             }
@@ -290,7 +309,11 @@ impl App {
     /// Finds what the current tab shows, apart from the words.
     fn prepare(&mut self, ui: &Ui) {
         let ctx = ui.ctx().clone();
-        self.scroll_to_top |= self.state.prepare(move || ctx.request_repaint());
+        if self.state.prepare(move || ctx.request_repaint()) {
+            self.scroll_to_top = true;
+            // What is above the list may have been drawn before this.
+            ui.ctx().request_repaint();
+        }
     }
 
     /// The letters and how to get them. This is what the rest of the window depends on.
@@ -470,7 +493,7 @@ impl App {
     fn hand_replaced(&mut self, ui: &Ui) {
         // A scan under way would overwrite it.
         self.game.letters_edited();
-        self.list_since = ui.input(|input| input.time);
+        self.hand_listed_anew(ui.input(|input| input.time));
         ui.ctx().request_repaint();
     }
 
@@ -516,6 +539,13 @@ impl App {
                     old_mark(ui, old);
                 });
             }
+            Tab::LookUp => {
+                self.look_up_field(ui);
+                // Shows the number of words for what was just typed.
+                self.prepare(ui);
+                self.word_controls(ui, false);
+                self.look_up_note(ui);
+            }
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -550,7 +580,8 @@ impl App {
     fn tabs(&mut self, ui: &mut Ui) {
         let before = self.state.tab;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 22.0;
+            // All of them must fit in the smallest window.
+            ui.spacing_mut().item_spacing.x = 18.0;
             for (choice, name) in TABS {
                 if tab(ui, name, before == choice).clicked() {
                     self.state.tab = choice;
@@ -558,8 +589,56 @@ impl App {
             }
         });
         if self.state.tab != before {
+            self.focus_look_up = self.state.tab == Tab::LookUp;
             self.tab_changed(ui);
         }
+    }
+
+    /// The text to look up. The hand is not involved.
+    fn look_up_field(&mut self, ui: &mut Ui) {
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), CONTROL),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                if !self.state.look_up.is_empty() && quiet_button(ui, "Clear").clicked() {
+                    self.state.look_up.clear();
+                    self.focus_look_up = true;
+                }
+                let size = vec2(ui.available_width(), CONTROL);
+                let field = TextEdit::singleline(&mut self.state.look_up)
+                    .id_salt("look up")
+                    .hint_text("Look up any word")
+                    .align(Align2::LEFT_CENTER)
+                    .min_size(size);
+                let field = ui.add_sized(size, field);
+                // For screen readers. There is no room for a name above it.
+                ui.ctx()
+                    .accesskit_node_builder(field.id, |node| node.set_label("Look up any word"));
+                if std::mem::take(&mut self.focus_look_up) {
+                    field.request_focus();
+                }
+            },
+        );
+    }
+
+    /// Whether the text that was looked up can be played.
+    fn look_up_note(&self, ui: &mut Ui) {
+        let found = self.state.found();
+        let text = found.text.to_uppercase();
+        let (note, color) = match (found.playable, found.listed) {
+            _ if text.is_empty() => {
+                let note = "All words of the game, whatever is in your hand.";
+                (note.to_owned(), MUTED)
+            }
+            (true, true) => (format!("{text} is a playable word."), GOOD),
+            (true, false) => {
+                let note = format!("{text} is a playable word, but the filters hide it.");
+                (note, AMBER)
+            }
+            (false, _) => (format!("{text} is not a playable word."), CORAL),
+        };
+        let note = RichText::new(note).size(SMALL).color(color);
+        ui.add(egui::Label::new(note).truncate());
     }
 
     fn tab_changed(&mut self, ui: &Ui) {
@@ -662,11 +741,11 @@ impl App {
             line_height: Some(HERO),
             ..TextFormat::simple(regular(BODY), MUTED)
         };
-        job.append(&results.shown.to_string(), 0.0, big);
-        let rest = if results.shown == results.spellable {
+        job.append(&grouped(results.shown), 0.0, big);
+        let rest = if results.shown == results.total {
             " words".to_owned()
         } else {
-            format!(" of {} words", results.spellable)
+            format!(" of {} words", grouped(results.total))
         };
         job.append(&rest, 0.0, small);
         ui.label(job);
@@ -840,6 +919,9 @@ impl App {
         let (mut close, mut play, mut combine) = (false, false, false);
         let mut other = None;
         let mut clicked = None;
+        let looking_up = self.state.tab == Tab::LookUp;
+        let hand = self.state.hand_letters();
+        let missing = word.letters.missing_from(&hand);
         ui.horizontal(|ui| {
             let tiles = ui.available_width() - 68.0;
             word_tiles(ui, &word.unit.word, tiles);
@@ -853,6 +935,10 @@ impl App {
             ui.label(kind_name(word.unit.kind));
             if word.cursed {
                 ui.colored_label(CORAL, "cursed");
+            }
+            // The rest is only for words that the hand can spell.
+            if missing.total() > 0 {
+                return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hint = "Takes these letters out of the hand here. Nothing happens in the game.";
@@ -868,6 +954,9 @@ impl App {
                 }
             });
         });
+        if missing.total() > 0 && hand.total() > 0 {
+            ui.weak(format!("Your hand {}.", needs(&missing)));
+        }
         let filters = &self.state.query.filters;
         ui.horizontal_wrapped(|ui| {
             for does in effects(&word.unit) {
@@ -882,6 +971,8 @@ impl App {
                 let mut on = was_on;
                 let hint = if was_on {
                     "Stop filtering by this."
+                } else if looking_up {
+                    "Show the words here that have this."
                 } else {
                     "Show the words in this hand that have this."
                 };
@@ -920,8 +1011,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         if combine {
-            self.state.set_combos_with(self.state.selected());
-            self.state.tab = Tab::Combos;
+            self.state.combine_selected();
             self.tab_changed(ui);
         }
         if let Some(index) = other {
@@ -1012,7 +1102,7 @@ impl App {
         }
         match self.state.view() {
             View::Results => match self.state.tab {
-                Tab::Words => return self.results_list(ui),
+                Tab::Words | Tab::LookUp => return self.results_list(ui),
                 Tab::Combos if self.state.too_long_for_combos() => {
                     let title = "Too many letters for combos";
                     message(ui, Art::Nothing, title, |ui| {
@@ -1048,11 +1138,16 @@ impl App {
                 ui.weak(format!("Press Scan or {key} to read your hand."));
                 ui.weak("You can also type your letters above.");
             }),
+            View::NoWords if self.state.tab == Tab::LookUp => {
+                message(ui, Art::Nothing, "No word contains this", |ui| {
+                    ui.weak("Check the spelling, or type only a part of the word.");
+                });
+            }
             View::NoWords => message(ui, Art::Nothing, "No words from these letters", |ui| {
                 ui.weak("Check them against the game, or scan again.");
             }),
             View::AllFiltered => message(ui, Art::Nothing, "The filters hide every word", |ui| {
-                let count = self.state.results().spellable;
+                let count = grouped(self.state.results().total);
                 ui.weak(format!("Without them, there would be {count}."));
                 ui.add_space(8.0);
                 reset_filters = primary_button(ui, "Reset filters").clicked();
@@ -1183,15 +1278,33 @@ impl App {
     fn results_list(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let sort = self.state.query.sort;
-        column_titles(ui, sort);
+        let rows = &self.state.results().rows;
+        let has_lengths = matches!(
+            rows.first(),
+            Some(Row::Header {
+                group: Group::Length(_),
+                ..
+            })
+        );
+        column_titles(ui, sort, has_lengths);
 
-        let mut area = ScrollArea::vertical().auto_shrink(false);
+        let looking_up = self.state.tab == Tab::LookUp;
+        let text = self.state.found().text.to_uppercase();
+        // Without a hand, every word would need all of its letters.
+        let hand = Some(self.state.hand_letters()).filter(|hand| looking_up && hand.total() > 0);
+        let row_height = if hand.is_some() {
+            TALL_ROW_HEIGHT
+        } else {
+            ROW_HEIGHT
+        };
+        let mut area = ScrollArea::vertical()
+            .id_salt(("words", looking_up))
+            .auto_shrink(false);
         if std::mem::take(&mut self.scroll_to_top) {
             area = area.vertical_scroll_offset(0.0);
         }
         let show_selected = std::mem::take(&mut self.show_selected);
-        let rows = &self.state.results().rows;
-        let places = RowPlaces::new(rows);
+        let places = RowPlaces::new(rows, row_height);
         let (mut clicked, mut hovered) = (None, None);
         area.show_viewport(ui, |ui, view| {
             ui.set_height(places.top(rows.len()));
@@ -1218,9 +1331,9 @@ impl App {
                 let mut painter = ui.painter().clone();
                 painter.multiply_opacity(shown);
                 match *row {
-                    Row::Header { len, count } => {
+                    Row::Header { group, count } => {
                         let place = rect(index).translate(slide);
-                        length_row(ui, &painter, place, len, count);
+                        group_row(ui, &painter, place, group, &text, count);
                     }
                     Row::Word(word_index) => {
                         let place = rect(index);
@@ -1231,6 +1344,8 @@ impl App {
                             selected: self.state.selected() == Some(word_index),
                             best: index == places.best,
                             sort,
+                            has_lengths,
+                            hand: hand.as_ref(),
                             filters: &self.state.query.filters,
                         };
                         row.paint(ui, &painter, place.translate(slide), &response);
@@ -1248,7 +1363,7 @@ impl App {
             }
             // The heading of the group being read stays at the top.
             if let Some(index) = pinned
-                && let Row::Header { len, count } = rows[index]
+                && let Row::Header { group, count } = rows[index]
                 && places.top(index) < view.top()
             {
                 let top = area.top() + view.top();
@@ -1264,7 +1379,7 @@ impl App {
                 // Keeps clicks away from the words behind it.
                 ui.interact(place, ui.scope_id().with("pinned"), Sense::click());
                 ui.painter().rect_filled(place, 0.0, INK);
-                length_row(ui, ui.painter(), place, len, count);
+                group_row(ui, ui.painter(), place, group, &text, count);
             }
         });
         if self.hovered != hovered {
@@ -1324,10 +1439,11 @@ fn scan_problem(scan: &ScanState) -> Option<String> {
     scan.problem.as_ref().map(|problem| problem.text() + kept)
 }
 
-const TABS: [(Tab, &str); 3] = [
+const TABS: [(Tab, &str); 4] = [
     (Tab::Words, "Words"),
     (Tab::Combos, "Combos"),
     (Tab::Letters, "One more letter"),
+    (Tab::LookUp, "Look up"),
 ];
 
 const COMBO_ORDERS: [(ComboOrder, &str); 2] = [
@@ -1411,6 +1527,20 @@ fn toggle<T: PartialEq>(list: &mut Vec<T>, item: T) {
             list.remove(at);
         }
         None => list.push(item),
+    }
+}
+
+/// Which letters are missing, such as `needs B, Y`.
+fn needs(missing: &LetterCounts) -> String {
+    let letters: Vec<_> = missing.text().chars().map(String::from).collect();
+    format!("needs {}", letters.join(", "))
+}
+
+/// A number with a comma after the thousands.
+fn grouped(number: usize) -> String {
+    match number / 1000 {
+        0 => number.to_string(),
+        thousands => format!("{},{:03}", grouped(thousands), number % 1000),
     }
 }
 
@@ -1530,6 +1660,8 @@ fn stats(ui: &mut Ui, stats: &[(&str, String)]) {
 /// Where each row of the list is. Headings and the best word are taller than the rest.
 struct RowPlaces {
     count: usize,
+    /// The height of a word's row, apart from the best one's.
+    height: f32,
     /// The positions of the headings among the rows.
     headings: Vec<usize>,
     /// The position of the first word, which the current order puts above all others.
@@ -1537,7 +1669,7 @@ struct RowPlaces {
 }
 
 impl RowPlaces {
-    fn new(rows: &[Row]) -> Self {
+    fn new(rows: &[Row], height: f32) -> Self {
         let mut headings = Vec::new();
         let mut next = 0;
         while let Some(Row::Header { count, .. }) = rows.get(next) {
@@ -1546,6 +1678,7 @@ impl RowPlaces {
         }
         Self {
             count: rows.len(),
+            height,
             best: usize::from(!headings.is_empty()),
             headings,
         }
@@ -1554,12 +1687,8 @@ impl RowPlaces {
     /// The top of a row, or the bottom of the row before it.
     fn top(&self, index: usize) -> f32 {
         let headings = self.headings.partition_point(|&heading| heading < index);
-        let best = if index > self.best {
-            BEST_HEIGHT - ROW_HEIGHT
-        } else {
-            0.0
-        };
-        index as f32 * ROW_HEIGHT + headings as f32 * (HEADING_HEIGHT - ROW_HEIGHT) + best
+        let best = if index > self.best { BEST_EXTRA } else { 0.0 };
+        index as f32 * self.height + headings as f32 * (HEADING_HEIGHT - self.height) + best
     }
 
     /// The row at a height.
@@ -1597,7 +1726,8 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(rect: Rect, sort: Sort) -> Self {
+    /// `has_lengths` says that there are headings with the lengths.
+    fn new(rect: Rect, sort: Sort, has_lengths: bool) -> Self {
         // In a wide window the numbers stay close enough to the word to be read as one row.
         let right = (rect.right() - EDGE).min(rect.left() + 600.0);
         let has_kind = rect.width() >= 560.0;
@@ -1607,9 +1737,8 @@ impl Columns {
         let has_near = rect.width() >= 430.0;
         let has_far = rect.width() >= 500.0;
         let (len, score) = match sort {
-            // The headings give the length.
-            Sort::Length | Sort::Alphabetical => (None, None),
-            Sort::Scrabble => (has_near.then_some(near), None),
+            _ if has_lengths => (None, None),
+            Sort::Length | Sort::Alphabetical | Sort::Scrabble => (has_near.then_some(near), None),
             _ => (has_far.then_some(far), has_near.then_some(near)),
         };
         Self {
@@ -1629,10 +1758,10 @@ impl Columns {
     }
 }
 
-fn column_titles(ui: &mut Ui, sort: Sort) {
+fn column_titles(ui: &mut Ui, sort: Sort, has_lengths: bool) {
     let size = vec2(ui.available_width(), 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let columns = Columns::new(rect, sort);
+    let columns = Columns::new(rect, sort, has_lengths);
     let title = |x: f32, align: Align2, text: &str, sorted: bool| {
         let color = if sorted { AMBER } else { MUTED };
         let place = pos2(x, rect.center().y);
@@ -1663,10 +1792,16 @@ fn column_titles(ui: &mut Ui, sort: Sort) {
     ui.painter().hline(rect.x_range(), rect.bottom(), line);
 }
 
-fn length_row(ui: &Ui, painter: &Painter, rect: Rect, len: usize, count: usize) {
+/// The heading of a group. `text` is what was looked up.
+fn group_row(ui: &Ui, painter: &Painter, rect: Rect, group: Group, text: &str, count: usize) {
     let plural = if count == 1 { "" } else { "s" };
-    let amount = format!("{count} word{plural}");
-    heading_row(ui, painter, rect, &format!("{len} letters"), &amount);
+    let amount = format!("{} word{plural}", grouped(count));
+    let name = match group {
+        Group::Length(len) => format!("{len} letters"),
+        Group::StartsWith => format!("Starts with {text}"),
+        Group::Contains => format!("Contains {text}"),
+    };
+    heading_row(ui, painter, rect, &name, &amount);
 }
 
 fn heading_row(ui: &Ui, painter: &Painter, rect: Rect, text: &str, amount: &str) {
@@ -1794,6 +1929,9 @@ struct WordRow<'a> {
     /// Whether this is the top word of the current order.
     best: bool,
     sort: Sort,
+    has_lengths: bool,
+    /// Given if the row is to say which letters are missing from it.
+    hand: Option<&'a LetterCounts>,
     filters: &'a Filters,
 }
 
@@ -1804,11 +1942,19 @@ impl WordRow<'_> {
             0 => first,
             _ => format!("{first} +{others}"),
         });
+        let missing = self.hand.map(|hand| self.word.letters.missing_from(hand));
+        let spelled = missing.map(|missing| match missing.total() {
+            0 => ("in your hand".to_owned(), GOOD),
+            _ => (needs(&missing), MUTED),
+        });
         response.widget_info(|| {
             let cursed = if self.word.cursed { ", cursed" } else { "" };
             let does = does.as_ref().map(|does| format!(", {does}"));
             let does = does.unwrap_or_default();
-            let label = format!("{}, {}{cursed}{does}", unit.word, kind_name(unit.kind));
+            let spelled = spelled.as_ref().map(|(text, _)| format!(", {text}"));
+            let spelled = spelled.unwrap_or_default();
+            let kind = kind_name(unit.kind);
+            let label = format!("{}, {kind}{cursed}{does}{spelled}", unit.word);
             WidgetInfo::selected(Role::Button, true, self.selected, label)
         });
 
@@ -1834,8 +1980,9 @@ impl WordRow<'_> {
             painter.rect_stroke(back, 6, ring, StrokeKind::Inside);
         }
 
-        let columns = Columns::new(rect, self.sort);
-        let y = rect.center().y;
+        let columns = Columns::new(rect, self.sort, self.has_lengths);
+        // The word moves up to make room for the line below it.
+        let y = rect.center().y - if spelled.is_some() { 7.0 } else { 0.0 };
         let layout = |text: String, font, color| painter.layout_no_wrap(text, font, color);
         let right = |x: f32, text: Arc<egui::Galley>| {
             let place = Align2::RIGHT_CENTER.anchor_size(pos2(x, y), text.size());
@@ -1879,6 +2026,19 @@ impl WordRow<'_> {
             painter.galley(place.min, text, CORAL);
         }
 
+        if let Some((text, color)) = spelled {
+            // The numbers are on the line above, but the marker of the row is the limit here too.
+            let room = columns.numbers(value.size().x) - 8.0 - columns.word;
+            let mut line = layout(text, regular(SMALL), color);
+            if line.size().x > room {
+                let missing = missing.map_or(0, |missing| missing.total());
+                line = layout(format!("needs {missing} letters"), regular(SMALL), color);
+            }
+            let below = pos2(left, place.bottom() + line.size().y / 2.0 - 1.0);
+            let place = Align2::LEFT_CENTER.anchor_size(below, line.size());
+            painter.galley(place.min, line, color);
+        }
+
         right(columns.value, value);
         let small = |text: String| layout(text, regular(BODY), MUTED);
         if let Some(x) = columns.len {
@@ -1919,6 +2079,7 @@ mod tests {
             open_problem: None,
             always_on_top: false,
             focus_letters: true,
+            focus_look_up: false,
             scroll_to_top: false,
             show_selected: false,
             show_combo: None,
@@ -2059,7 +2220,7 @@ mod tests {
     fn rows_are_found_by_their_height() {
         let state = ready("retains");
         for rows in [&state.results().rows[..], &state.results().rows[1..5], &[]] {
-            let places = RowPlaces::new(rows);
+            let places = RowPlaces::new(rows, ROW_HEIGHT);
             for index in 0..rows.len() {
                 assert!(places.top(index) < places.top(index + 1));
                 assert_eq!(places.at(places.top(index)), index);
@@ -2067,7 +2228,7 @@ mod tests {
             }
         }
         // 7 letters: 9 words. 6 letters: 33 words.
-        let places = RowPlaces::new(&state.results().rows);
+        let places = RowPlaces::new(&state.results().rows, ROW_HEIGHT);
         assert_eq!(places.headings[..3], [0, 10, 44]);
         assert_eq!(places.heading_before(9), Some(0));
         assert_eq!(places.heading_before(10), Some(10));
@@ -2666,5 +2827,218 @@ mod tests {
         assert!(!has_text(&output, "Crystal"));
         assert!(!has_text(&output, "Harvest aura"));
         assert_eq!(app.state.query.filters.in_use(), 1);
+    }
+
+    fn looking_up(hand: &str, text: &str) -> App {
+        let mut app = app(hand);
+        app.focus_letters = false;
+        app.state.tab = Tab::LookUp;
+        app.state.look_up = text.to_owned();
+        app
+    }
+
+    #[test]
+    fn typing_in_the_look_up_tab_leaves_the_hand_alone() {
+        let ctx = egui::Context::default();
+        let mut app = app("bdgorstu");
+        click(&ctx, &mut app, "Look up");
+        run(&ctx, &mut app, vec![]);
+        let output = run(&ctx, &mut app, vec![egui::Event::Text("Baby".into())]);
+        assert_eq!(app.state.look_up, "Baby");
+        assert_eq!(app.state.query.hand, "bdgorstu");
+        assert!(has_text(&output, "BABY is a playable word."));
+        assert!(has_text(&output, "Starts with BABY"));
+        // It has one B already.
+        assert!(has_text(&output, "needs A, B, Y"));
+
+        let output = run(&ctx, &mut app, vec![egui::Event::Text("qq".into())]);
+        assert!(has_text(&output, "BABYQQ is not a playable word."));
+        assert!(has_text(&output, "No word contains this"));
+        click(&ctx, &mut app, "Clear");
+        let output = run(&ctx, &mut app, vec![]);
+        // The first one is that of the hand.
+        assert_eq!(app.state.query.hand, "");
+        assert!(has_text(&output, "No word contains this"));
+        app.state.look_up.clear();
+        let output = run(&ctx, &mut app, vec![]);
+        assert!(has_text(&output, "195,232 words"));
+        // Without a hand, nothing is said about it.
+        assert!(
+            !texts(&output)
+                .iter()
+                .any(|(text, _)| text.starts_with("needs"))
+        );
+    }
+
+    #[test]
+    fn only_words_in_the_hand_can_be_played_after_looking_them_up() {
+        let ctx = egui::Context::default();
+        for (hand, can_play) in [("catx", true), ("ca", false), ("", false)] {
+            // In capitals, so that the click is on the word and not on the text field.
+            let mut app = looking_up(hand, "CAT");
+            click(&ctx, &mut app, "cat");
+            let output = run(&ctx, &mut app, vec![]);
+            assert!(has_text(&output, "Budget"));
+            assert_eq!(has_text(&output, "Played it"), can_play);
+            assert_eq!(has_text(&output, "in your hand"), can_play);
+            assert_eq!(has_text(&output, "Your hand needs T."), hand == "ca");
+        }
+    }
+
+    #[test]
+    fn clicking_an_effect_filters_the_words_looked_up() {
+        let ctx = egui::Context::default();
+        let mut app = looking_up("dog", "TRAIN");
+        click(&ctx, &mut app, "train");
+        run(&ctx, &mut app, vec![]);
+        let before = app.state.results().shown;
+        let does = effects(&app.state.selected_word().unwrap().unit);
+        let splash = does.into_iter().find(|does| does.short == "splash");
+        click(&ctx, &mut app, &splash.unwrap().full);
+        run(&ctx, &mut app, vec![]);
+        assert_eq!(app.state.tab, Tab::LookUp);
+        assert_eq!(app.state.query.filters.effects, [Effect::Splash]);
+        assert!((1..before).contains(&app.state.results().shown));
+        assert_eq!(app.state.look_up, "TRAIN");
+        assert_eq!(app.state.query.hand, "dog");
+    }
+
+    #[test]
+    fn a_scan_does_not_scroll_the_words_looked_up() {
+        let ctx = egui::Context::default();
+        let mut app = looking_up("dog", "");
+        run(&ctx, &mut app, vec![]);
+        app.scroll_to_top = false;
+        app.state.query.hand = "cat".to_owned();
+        assert!(app.refresh());
+        assert!(!app.scroll_to_top);
+        app.state.tab = Tab::Words;
+        app.state.query.hand = "dog".to_owned();
+        assert!(app.refresh());
+        assert!(app.scroll_to_top);
+    }
+
+    /// Fails if two of the texts overlap or one is not in the window.
+    fn assert_apart(drawn: &[(String, Rect)], width: f32) {
+        for (at, (a, a_place)) in drawn.iter().enumerate() {
+            let inside = a_place.left() >= 0.0 && a_place.right() <= width;
+            assert!(inside, "{a:?} is not inside {width}: {a_place:?}");
+            for (b, b_place) in &drawn[at + 1..] {
+                let apart = !a_place.shrink(1.0).intersects(b_place.shrink(1.0));
+                assert!(apart, "{a:?} and {b:?} overlap at {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_look_up_tab_fits_in_the_smallest_window() {
+        for width in [360.0, 430.0, 440.0, 500.0, 560.0, 700.0] {
+            let ctx = egui::Context::default();
+            // The hand has none of the letters, or all of them.
+            for hand in ["j", "unselfconscious"] {
+                let mut app = looking_up(hand, "");
+                app.window = window(width, 680.0);
+                for text in [
+                    "commandeering",
+                    "psychophysicist",
+                    "unselfconscious",
+                    "motherfuck",
+                ] {
+                    for sort in Sort::ALL {
+                        app.state.look_up = text.to_owned();
+                        app.state.query.sort = sort;
+                        run(&ctx, &mut app, vec![]);
+                        let drawn = texts(&run(&ctx, &mut app, vec![]));
+                        for (_, name) in TABS {
+                            assert!(drawn.iter().any(|(text, _)| text == name));
+                        }
+                        let top = drawn.iter().find(|(text, _)| text == "Words").unwrap();
+                        let top = top.1.top() - 1.0;
+                        let shown = drawn.into_iter().filter(|(text, place)| {
+                            !text.is_empty() && place.top() >= top && place.bottom() < 630.0
+                        });
+                        assert_apart(&shown.collect::<Vec<_>>(), width);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_of_all_words_can_be_reached() {
+        let ctx = egui::Context::default();
+        let mut app = looking_up("cat", "");
+        app.window = window(440.0, 680.0);
+        run(&ctx, &mut app, vec![]);
+        let pointer = egui::Event::PointerMoved(pos2(200.0, 450.0));
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -20_000_000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&ctx, &mut app, vec![pointer, wheel]);
+        for _ in 0..60 {
+            run(&ctx, &mut app, vec![]);
+        }
+        let drawn = texts(&run(&ctx, &mut app, vec![]));
+        let last = &app.state.words()[app.state.words().len() - 1].unit.word;
+        assert!(drawn.iter().any(|(text, _)| text == last), "{drawn:?}");
+        // So far down, places are less exact, but the rows must not run into each other.
+        let title = drawn.iter().find(|(text, _)| text == "Effect").unwrap();
+        // The heading that stays at the top covers what is behind it.
+        let top = title.1.bottom() + HEADING_HEIGHT;
+        let shown = drawn.iter().filter(|(text, place)| {
+            !text.is_empty() && place.top() >= top && place.bottom() < 630.0
+        });
+        assert_apart(&shown.cloned().collect::<Vec<_>>(), 440.0);
+    }
+
+    /// Run with `cargo test --release -p tob-app -- --ignored --nocapture _times`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn look_up_frame_times() {
+        let report = |name: &str, mut times: Vec<Duration>| {
+            times.sort();
+            let (median, worst) = (times[times.len() / 2], times[times.len() - 1]);
+            println!("{name}: median {median:.2?}, worst {worst:.2?}");
+        };
+        for sort in Sort::ALL {
+            let ctx = egui::Context::default();
+            let mut app = looking_up("abcdefghijklmnopqrstuvwxyzaeiourst", "");
+            app.focus_look_up = true;
+            for _ in 0..5 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            app.state.query.sort = sort;
+            let first = frame(&ctx, &mut app, vec![]);
+            println!("{sort:?}, choosing the order with an empty box: {first:.2?}");
+            let scrolling = (0..300)
+                .map(|_| {
+                    let wheel = egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -4000.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    let pointer = egui::Event::PointerMoved(pos2(200.0, 450.0));
+                    frame(&ctx, &mut app, vec![pointer, wheel])
+                })
+                .collect();
+            report(&format!("{sort:?}, scrolling"), scrolling);
+            let mut typing = Vec::new();
+            for word in ["retains", "station", "e", "ing"] {
+                app.state.look_up.clear();
+                frame(&ctx, &mut app, vec![]);
+                for letter in word.chars() {
+                    let typed = egui::Event::Text(letter.into());
+                    typing.push(frame(&ctx, &mut app, vec![typed]));
+                }
+                assert_eq!(app.state.look_up, word);
+            }
+            report(&format!("{sort:?}, typing"), typing);
+        }
     }
 }

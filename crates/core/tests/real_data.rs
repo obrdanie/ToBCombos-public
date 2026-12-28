@@ -67,6 +67,16 @@ fn too_few_letters_match_nothing() {
 }
 
 #[test]
+fn words_are_found_by_a_part_of_them() {
+    for text in ["", "z", "ing", "zz", "retains", "zebra", "qqq"] {
+        let found: Vec<_> = LIST.containing(text).collect();
+        let slow = LIST.words().iter().enumerate();
+        let slow: Vec<_> = slow.filter(|(_, w)| w.unit.word.contains(text)).collect();
+        assert!(found == slow, "{text:?}");
+    }
+}
+
+#[test]
 fn blacklisted_word_is_removed() {
     // In both units.json and blacklist.txt.
     assert!(!solve("nancy").contains(&"nancy"));

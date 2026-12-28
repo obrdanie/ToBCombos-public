@@ -255,6 +255,13 @@ impl Filters {
     }
 }
 
+/// The letters of `text` in lowercase. Like the hand, typed text ignores case and anything that is
+/// not a letter.
+fn letters(text: &str) -> String {
+    let letters = text.chars().filter(char::is_ascii_alphabetic);
+    letters.map(|c| c.to_ascii_lowercase()).collect()
+}
+
 /// The filters that need some work first, done once for all words.
 struct Wanted<'a> {
     letters: LetterCounts,
@@ -266,11 +273,6 @@ struct Wanted<'a> {
 
 impl<'a> Wanted<'a> {
     fn new(filters: &'a Filters) -> Self {
-        // Like the hand, these ignore case and anything that is not a letter.
-        let letters = |text: &str| -> String {
-            let letters = text.chars().filter(char::is_ascii_alphabetic);
-            letters.map(|c| c.to_ascii_lowercase()).collect()
-        };
         Self {
             letters: LetterCounts::new(&filters.must_include),
             start: letters(&filters.starts_with),
@@ -288,11 +290,22 @@ pub struct Query {
     pub sort: Sort,
 }
 
+/// What the words under a heading have in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    /// They have this many letters.
+    Length(usize),
+    /// They start with the text that was looked up.
+    StartsWith,
+    /// They have that text further on.
+    Contains,
+}
+
 /// One line of the results list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
-    /// Starts a group of `count` words of the same length.
-    Header { len: usize, count: usize },
+    /// Starts a group of `count` words.
+    Header { group: Group, count: usize },
     /// A position in [`WordList::words`].
     Word(usize),
 }
@@ -300,10 +313,22 @@ pub enum Row {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Results {
     pub rows: Vec<Row>,
-    /// Words that can be spelled and pass the filters.
+    /// Words that were found and pass the filters.
     pub shown: usize,
-    /// Words that can be spelled, before filtering.
-    pub spellable: usize,
+    /// Words that were found, before filtering.
+    pub total: usize,
+}
+
+/// What looking up a text gave.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Found {
+    /// The text, in lowercase and without anything that is not a letter.
+    pub text: String,
+    /// Whether the text itself is a word.
+    pub playable: bool,
+    /// Whether the text itself is a word that passes the filters.
+    pub listed: bool,
+    pub results: Results,
 }
 
 /// What one more letter in the hand would add.
@@ -339,16 +364,75 @@ impl Query {
 
     pub fn run(&self, list: &WordList) -> Results {
         let wanted = Wanted::new(&self.filters);
-        let mut spellable = 0;
+        let mut total = 0;
         let mut found: Vec<usize> = list
             .matches(&self.hand)
-            .inspect(|_| spellable += 1)
+            .inspect(|_| total += 1)
             .filter(|(_, word)| self.filters.allow(word, &wanted))
             .map(|(index, _)| index)
             .collect();
+        self.arrange(&mut found, list.words());
+        Results {
+            shown: found.len(),
+            total,
+            rows: self.rows(found, list.words()),
+        }
+    }
 
-        // `found` is in the default order. The sorts are stable, so ties stay in that order.
+    /// Searches all words for `text`, whatever is in the hand. The word that is exactly the text
+    /// comes first, then those that start with it, then those that contain it.
+    pub fn look_up(&self, text: &str, list: &WordList) -> Found {
+        let text = letters(text);
         let words = list.words();
+        let wanted = Wanted::new(&self.filters);
+        let (mut total, mut exact, mut listed) = (0, None, false);
+        let (mut starting, mut containing) = (Vec::new(), Vec::new());
+        for (index, word) in list.containing(&text) {
+            total += 1;
+            let is_exact = word.unit.word == text;
+            if is_exact {
+                exact = Some(index);
+            }
+            if !self.filters.allow(word, &wanted) {
+                continue;
+            }
+            if is_exact {
+                listed = true;
+            } else if word.unit.word.starts_with(&text) {
+                starting.push(index);
+            } else {
+                containing.push(index);
+            }
+        }
+        self.arrange(&mut starting, words);
+        self.arrange(&mut containing, words);
+        if listed {
+            starting.splice(..0, exact);
+        }
+        let shown = starting.len() + containing.len();
+        let rows = if text.is_empty() {
+            self.rows(starting, words)
+        } else {
+            let mut rows = Vec::with_capacity(shown + 2);
+            for (group, found) in [(Group::StartsWith, starting), (Group::Contains, containing)] {
+                if !found.is_empty() {
+                    let count = found.len();
+                    rows.push(Row::Header { group, count });
+                    rows.extend(found.into_iter().map(Row::Word));
+                }
+            }
+            rows
+        };
+        Found {
+            text,
+            playable: exact.is_some(),
+            listed,
+            results: Results { rows, shown, total },
+        }
+    }
+
+    /// Sorts words that are in the default order. Ties stay in that order.
+    fn arrange(&self, found: &mut [usize], words: &[Word]) {
         match self.sort {
             Sort::Length => {}
             Sort::Alphabetical => {
@@ -363,16 +447,14 @@ impl Query {
                 found.sort_by(|&a, &b| value(b).total_cmp(&value(a)));
             }
         }
+    }
 
-        Results {
-            shown: found.len(),
-            spellable,
-            rows: if self.sort.is_by_length() {
-                group_by_length(&found, words)
-            } else {
-                // The other orders mix lengths, so length headings would make no sense.
-                found.into_iter().map(Row::Word).collect()
-            },
+    fn rows(&self, found: Vec<usize>, words: &[Word]) -> Vec<Row> {
+        if self.sort.is_by_length() {
+            group_by_length(&found, words)
+        } else {
+            // The other orders mix lengths, so length headings would make no sense.
+            found.into_iter().map(Row::Word).collect()
         }
     }
 }
@@ -382,7 +464,7 @@ fn group_by_length(found: &[usize], words: &[Word]) -> Vec<Row> {
     let mut rows = Vec::with_capacity(found.len() + 16);
     for group in found.chunk_by(|&a, &b| len(a) == len(b)) {
         rows.push(Row::Header {
-            len: len(group[0]),
+            group: Group::Length(len(group[0])),
             count: group.len(),
         });
         rows.extend(group.iter().copied().map(Row::Word));
@@ -419,7 +501,7 @@ mod tests {
             })
             .collect();
         assert_eq!(words.len(), results.shown);
-        assert_eq!(results.spellable, LIST.solve(hand).len());
+        assert_eq!(results.total, LIST.solve(hand).len());
         words
     }
 
@@ -441,13 +523,16 @@ mod tests {
             .rows
             .iter()
             .filter_map(|row| match row {
-                Row::Header { len, count } => Some((*len, *count)),
-                Row::Word(_) => None,
+                Row::Header {
+                    group: Group::Length(len),
+                    count,
+                } => Some((*len, *count)),
+                _ => None,
             })
             .collect();
         assert_eq!(headers, [(7, 9), (6, 33), (5, 81), (4, 92), (3, 68)]);
-        assert_eq!(results.rows[0], Row::Header { len: 7, count: 9 });
-        assert_eq!(results.rows[10], Row::Header { len: 6, count: 33 });
+        assert!(matches!(results.rows[0], Row::Header { count: 9, .. }));
+        assert!(matches!(results.rows[10], Row::Header { count: 33, .. }));
     }
 
     #[test]
@@ -760,5 +845,133 @@ mod tests {
         time("Resource", &|q| q.filters.resources = vec![Resource::Ore]);
         time("Palindrome", &|q| q.filters.pattern = Pattern::Palindrome);
         time("Starts with", &|q| q.filters.starts_with = "re".to_owned());
+    }
+
+    fn word_at(row: &Row) -> Option<&'static Word> {
+        match row {
+            Row::Word(index) => Some(&LIST.words()[*index]),
+            Row::Header { .. } => None,
+        }
+    }
+
+    #[test]
+    fn looking_up_gives_the_same_words_as_a_slow_search() {
+        type Change = fn(&mut Query);
+        type Allows = fn(&Word) -> bool;
+        let filters: [(Change, Allows); 4] = [
+            (|_| {}, |_| true),
+            (
+                |q| q.filters.resources = vec![Resource::Ore],
+                |w| w.unit.harvest_resources.iter().any(|name| name == "ore"),
+            ),
+            (
+                |q| {
+                    q.filters.min_len = 6;
+                    q.filters.kinds.mods = false;
+                    q.filters.hide_cursed = true;
+                },
+                |w| w.unit.word.len() >= 6 && w.unit.kind != Kind::Mod && !w.cursed,
+            ),
+            (
+                |q| {
+                    q.filters.must_include = "ee".to_owned();
+                    q.filters.ends_with = "s".to_owned();
+                },
+                |w| w.unit.word.matches('e').count() >= 2 && w.unit.word.ends_with('s'),
+            ),
+        ];
+        for text in ["", "e", "re", "cat", "tt", "retains", "qzx"] {
+            for (change, allows) in filters {
+                for sort in Sort::ALL {
+                    // The hand must make no difference.
+                    let mut query = query("zq", change);
+                    query.sort = sort;
+                    let found = query.look_up(text, &LIST);
+                    let all = LIST.words().iter().filter(|w| w.unit.word.contains(text));
+                    assert_eq!(found.results.total, all.clone().count());
+                    let mut expected: Vec<_> = all.filter(|w| allows(w)).collect();
+                    // Stable, so that ties keep the default order.
+                    expected.sort_by(|a, b| {
+                        let value = |w: &Word| sort.value(&w.unit).unwrap_or(f64::NEG_INFINITY);
+                        match sort {
+                            Sort::Length => std::cmp::Ordering::Equal,
+                            Sort::Alphabetical => {
+                                let key =
+                                    |w: &Word| (Reverse(w.unit.word.len()), w.unit.word.clone());
+                                key(a).cmp(&key(b))
+                            }
+                            _ => value(b).total_cmp(&value(a)),
+                        }
+                    });
+                    expected.sort_by_key(|w| (w.unit.word != text, !w.unit.word.starts_with(text)));
+                    let shown = found.results.rows.iter().filter_map(word_at);
+                    assert!(shown.eq(expected.iter().copied()), "{text:?}, {sort:?}");
+                    assert_eq!(found.results.shown, expected.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn looked_up_words_are_grouped_by_where_the_text_is() {
+        let found = query("", |q| q.sort = Sort::Damage).look_up(" C-at", &LIST);
+        assert_eq!(found.text, "cat");
+        assert!(found.playable && found.listed);
+        let rows = &found.results.rows;
+        assert_eq!(word_at(&rows[1]).unwrap().unit.word, "cat");
+        let Row::Header { group, count } = rows[0] else {
+            panic!("a heading should come first");
+        };
+        assert_eq!(group, Group::StartsWith);
+        let rest = found.results.shown - count;
+        let group = Group::Contains;
+        assert_eq!(rows[count + 1], Row::Header { group, count: rest });
+
+        // Without a text, the headings are the usual ones.
+        let all = query("", |_| {}).look_up("", &LIST).results;
+        assert_eq!(all.shown, LIST.words().len());
+        assert!(matches!(
+            all.rows[0],
+            Row::Header {
+                group: Group::Length(15),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_word_that_is_hidden_is_not_called_unplayable() {
+        let look_up = |text: &str| {
+            let found = query("", |q| q.filters.min_len = 5).look_up(text, &LIST);
+            (found.playable, found.listed)
+        };
+        assert_eq!(look_up("cat"), (true, false));
+        assert_eq!(look_up("retains"), (true, true));
+        assert_eq!(look_up("retai"), (false, false));
+        assert_eq!(look_up(""), (false, false));
+    }
+
+    /// Run with `cargo test --release -p tob-app -- --ignored --nocapture _times`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn look_up_times() {
+        assert!(!LIST.words().is_empty());
+        for sort in Sort::ALL {
+            for text in ["", "e", "re", "retain"] {
+                let query = query("", |q| q.sort = sort);
+                let mut times: Vec<_> = (0..15)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        std::hint::black_box(query.look_up(text, &LIST));
+                        start.elapsed()
+                    })
+                    .collect();
+                times.sort();
+                println!(
+                    "{sort:?} {text:?}: median {:.1?}, worst {:.1?}",
+                    times[7], times[14]
+                );
+            }
+        }
     }
 }

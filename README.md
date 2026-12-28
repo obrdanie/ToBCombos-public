@@ -47,6 +47,10 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
 - **+2** after a word in a combo means that two more words have the same letters. Click the word to see
   them and its stats. **Combos**, next to the stats, lists only combos with that word.
 - **One more letter** shows how many words each extra letter would add, and the longest of them.
+- **Look up** searches all words of the game and leaves your hand as it is. It says whether what you type
+  is a playable word, and lists the words that start with it or contain it. Under each word you see which
+  letters your hand still needs. Leave the box empty to list every word that passes the filters, such as
+  all ore harvesters.
 - **Sort** the list by length, A–Z, Scrabble score, damage, damage per second, range, health or harvest
   rate. Damage per second leaves out crits and other abilities.
 - **Tower, Harvester and Mod** show or hide each kind of word.

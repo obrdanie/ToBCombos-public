@@ -6,7 +6,7 @@ use tob_core::{Combo, ComboOrder, LetterCounts, MAX_COMBO_LETTERS, Word, WordLis
 
 use crate::combos::{Progress, Search, Task};
 use crate::loader::{LoadFailure, LoadResult};
-use crate::query::{Gain, Query, Results, Row};
+use crate::query::{Filters, Found, Gain, Query, Results, Row, Sort};
 use crate::scan::Letter;
 
 /// Stands for a letter that was not read for certain. Searches ignore it.
@@ -25,14 +25,14 @@ pub enum View<'a> {
     Failed(&'a LoadFailure),
     /// No letters have been entered.
     NoLetters,
-    /// The letters spell nothing.
+    /// The letters spell nothing, or no word has the text that is looked up.
     NoWords,
-    /// The letters spell something, but the filters hide all of it.
+    /// There are words, but the filters hide all of them.
     AllFiltered,
     Results,
 }
 
-/// What is listed for the hand.
+/// What is listed. All but the last are about the hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
@@ -41,6 +41,8 @@ pub enum Tab {
     Combos,
     /// What one more letter would add.
     Letters,
+    /// Any word of the game, whatever is in the hand.
+    LookUp,
 }
 
 pub struct State {
@@ -58,7 +60,15 @@ pub struct State {
     /// The query that `results` belongs to.
     answered: Option<Query>,
     results: Results,
+    /// The word selected among those for the hand. See [`Self::selected`].
     selected: Option<usize>,
+    /// The text to look up. Edited directly by the UI.
+    pub look_up: String,
+    /// What looking it up gave, and the text, filters and order that is for.
+    found: Found,
+    found_for: Option<(String, Filters, Sort)>,
+    /// The word selected among those looked up, which the hand may not be able to spell.
+    selected_found: Option<usize>,
     /// The listed words that have the same letters as the selected one.
     same_letters: Vec<usize>,
     /// The likely letters for each [`UNSURE`] in the hand, in order.
@@ -87,6 +97,10 @@ impl State {
             answered: None,
             results: Results::default(),
             selected: None,
+            look_up: String::new(),
+            found: Found::default(),
+            found_for: None,
+            selected_found: None,
             same_letters: Vec::new(),
             unsure: Vec::new(),
             played: Vec::new(),
@@ -140,13 +154,16 @@ impl State {
         }
     }
 
-    /// Takes the selected word's letters out of the hand.
+    /// Takes the selected word's letters out of the hand, if they are all in it.
     pub fn play_selected(&mut self) {
         let Some(word) = self.selected_word() else {
             return;
         };
+        if !word.letters.fits_in(&self.hand_letters()) {
+            return;
+        }
         let word = word.unit.word.clone();
-        if self.with == self.selected {
+        if self.with == self.selected() {
             self.with = None;
         }
         let hand = &self.query.hand;
@@ -178,6 +195,9 @@ impl State {
         self.answered = None;
         self.results = Results::default();
         self.selected = None;
+        self.found = Found::default();
+        self.found_for = None;
+        self.selected_found = None;
         self.same_letters.clear();
         self.with = None;
         self.combos = None;
@@ -214,7 +234,7 @@ impl State {
     }
 
     /// Finds what the current tab shows. Call after [`Self::refresh`]. Returns whether a new search
-    /// for combos began. `on_change` runs on another thread when it has found something.
+    /// for combos began, or other words were looked up. `on_change` runs on another thread when it has found something.
     pub fn prepare(&mut self, on_change: impl Fn() + Send + 'static) -> bool {
         let Data::Ready(list) = &self.data else {
             return false;
@@ -223,6 +243,20 @@ impl State {
             Tab::Words => {}
             Tab::Letters => {
                 self.gains.get_or_insert_with(|| self.query.gains(list));
+            }
+            Tab::LookUp => {
+                let (filters, sort) = (&self.query.filters, self.query.sort);
+                let current = self.found_for.as_ref();
+                if current.is_some_and(|(text, old_filters, old_sort)| {
+                    (text, old_filters, *old_sort) == (&self.look_up, filters, sort)
+                }) {
+                    return false;
+                }
+                self.found_for = Some((self.look_up.clone(), filters.clone(), sort));
+                self.found = self.query.look_up(&self.look_up, list);
+                let listed = |&i: &usize| self.found.results.rows.contains(&Row::Word(i));
+                self.selected_found = self.selected_found.filter(listed);
+                return true;
             }
             Tab::Combos => {
                 let wanted = (self.with, self.combo_order);
@@ -234,7 +268,7 @@ impl State {
                 let task = Task {
                     list: list.clone(),
                     usable: listed_words(&self.results).collect(),
-                    hand: LetterCounts::new(&self.query.hand),
+                    hand: self.hand_letters(),
                     with: self.with,
                     order: self.combo_order,
                 };
@@ -273,6 +307,19 @@ impl State {
         self.with = word;
     }
 
+    /// Shows the combos that have the selected word.
+    pub fn combine_selected(&mut self) {
+        self.selected = self.selected();
+        self.with = self.selected;
+        self.tab = Tab::Combos;
+        self.find_same_letters();
+    }
+
+    /// What was looked up last.
+    pub fn found(&self) -> &Found {
+        &self.found
+    }
+
     /// The letters that would add words, best first.
     pub fn gains(&self) -> &[Gain] {
         self.gains.as_deref().unwrap_or_default()
@@ -297,19 +344,27 @@ impl State {
         self.same_letters = same;
     }
 
+    /// Why there is or is not something to list, for the current tab.
     pub fn view(&self) -> View<'_> {
+        let results = self.results();
         match &self.data {
             Data::Loading => View::Loading,
             Data::Failed(failure) => View::Failed(failure),
-            Data::Ready(_) if self.letter_count() == 0 => View::NoLetters,
-            Data::Ready(_) if self.results.spellable == 0 => View::NoWords,
-            Data::Ready(_) if self.results.shown == 0 => View::AllFiltered,
+            Data::Ready(_) if self.tab != Tab::LookUp && self.letter_count() == 0 => {
+                View::NoLetters
+            }
+            Data::Ready(_) if results.total == 0 => View::NoWords,
+            Data::Ready(_) if results.shown == 0 => View::AllFiltered,
             Data::Ready(_) => View::Results,
         }
     }
 
+    /// The words for the hand, or those looked up while that tab is shown.
     pub fn results(&self) -> &Results {
-        &self.results
+        match self.tab {
+            Tab::LookUp => &self.found.results,
+            _ => &self.results,
+        }
     }
 
     /// Every loaded word, which [`Row::Word`](crate::query::Row::Word) indexes into.
@@ -320,22 +375,36 @@ impl State {
         }
     }
 
-    /// How many usable letters are in the hand.
-    pub fn letter_count(&self) -> usize {
-        LetterCounts::new(&self.query.hand).total()
+    /// The usable letters in the hand.
+    pub fn hand_letters(&self) -> LetterCounts {
+        LetterCounts::new(&self.query.hand)
     }
 
+    /// How many usable letters are in the hand.
+    pub fn letter_count(&self) -> usize {
+        self.hand_letters().total()
+    }
+
+    /// The selected word. The look-up tab has its own.
     pub fn selected(&self) -> Option<usize> {
-        self.selected
+        match self.tab {
+            Tab::LookUp => self.selected_found,
+            _ => self.selected,
+        }
     }
 
     pub fn selected_word(&self) -> Option<&Word> {
-        self.words().get(self.selected?)
+        self.words().get(self.selected()?)
     }
 
     /// Selects a word, or clears the selection if it is already selected.
     pub fn toggle_selected(&mut self, index: usize) {
-        self.selected = (self.selected != Some(index)).then_some(index);
+        let selected = (self.selected() != Some(index)).then_some(index);
+        if self.tab == Tab::LookUp {
+            self.selected_found = selected;
+            return;
+        }
+        self.selected = selected;
         self.find_same_letters();
     }
 }
@@ -687,6 +756,86 @@ pub mod tests {
         state.query.filters.starts_with = "na".to_owned();
         state.refresh();
         assert!(state.same_letters().is_empty());
+    }
+
+    fn look_up(state: &mut State, text: &str) -> bool {
+        state.tab = Tab::LookUp;
+        state.look_up = text.to_owned();
+        state.refresh();
+        state.prepare(|| {})
+    }
+
+    #[test]
+    fn looking_up_leaves_the_hand_and_its_words_alone() {
+        let mut state = ready("retainsx");
+        select(&mut state, "nastier");
+        let (query, results, selected) = (
+            state.query.clone(),
+            state.results().clone(),
+            state.selected(),
+        );
+        for text in ["zebra", "cat", "", "qqq"] {
+            assert!(look_up(&mut state, text));
+            // Nothing new is searched until something changes.
+            assert!(!state.prepare(|| {}));
+        }
+        assert_eq!(state.view(), View::NoWords);
+        look_up(&mut state, "zebra");
+        select(&mut state, "zebra");
+        assert_eq!(state.view(), View::Results);
+
+        // It cannot be spelled, so it cannot be played.
+        state.play_selected();
+        assert_eq!(state.last_played(), None);
+        // A new hand has no effect on the words found.
+        let found = state.found().clone();
+        state.query.hand = "zebra".to_owned();
+        state.refresh();
+        assert!(!state.prepare(|| {}));
+        assert_eq!(*state.found(), found);
+        state.query.hand = query.hand.clone();
+        state.refresh();
+
+        state.tab = Tab::Words;
+        assert_eq!((&state.query, state.results()), (&query, &results));
+        // The hand was another one for a moment, which ended its own selection.
+        assert_eq!(state.selected(), None);
+        select(&mut state, "nastier");
+        assert_eq!(state.selected(), selected);
+        look_up(&mut state, "zebra");
+        assert_eq!(state.selected_word().unwrap().unit.word, "zebra");
+        look_up(&mut state, "cat");
+        assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn words_can_be_looked_up_without_a_hand() {
+        let mut state = ready("");
+        look_up(&mut state, "");
+        assert_eq!(state.view(), View::Results);
+        assert_eq!(state.results().shown, LIST.words().len());
+        state.query.filters.min_len = 9;
+        look_up(&mut state, "cat");
+        assert!(state.results().shown > 0);
+        assert!(state.found().playable && !state.found().listed);
+        state.query.filters.starts_with = "z".to_owned();
+        look_up(&mut state, "retains");
+        assert_eq!(state.view(), View::AllFiltered);
+    }
+
+    #[test]
+    fn a_word_that_was_looked_up_can_be_combined_and_played() {
+        let mut state = ready("retainscat");
+        look_up(&mut state, "cat");
+        select(&mut state, "cat");
+        state.combine_selected();
+        let combos = all_combos(&mut state);
+        assert!(!combos.is_empty() && combos.iter().all(|combo| combo.0[0] == "cat"));
+
+        look_up(&mut state, "cat");
+        state.play_selected();
+        assert_eq!(state.last_played(), Some("cat"));
+        assert_eq!(state.letter_count(), 7);
     }
 
     #[test]
