@@ -1,6 +1,5 @@
 //! Drawing code. Decisions about what to show live in `state` and `query`.
 
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +23,7 @@ use crate::game::{Game, ScanState};
 use crate::hotkey::Hotkey;
 use crate::loader::{LoadFailure, Loader};
 use crate::log;
-use crate::query::{Filters, Group, LetterRule, Pattern, RepeatRule, Row, Sort};
+use crate::query::{Filters, Group, LetterRule, MAX_SCRABBLE, Pattern, RepeatRule, Row, Sort};
 use crate::settings::{Settings, Store, Window};
 use crate::state::{MatchingMods, State, Tab, View};
 use crate::theme::{
@@ -67,8 +66,6 @@ const BEST_EXTRA: f32 = 18.0;
 const NOTICE_TIME: f64 = 6.0;
 /// For things that have not happened yet, so that nothing moves on their account.
 const LONG_AGO: f64 = f64::NEG_INFINITY;
-/// Above the highest score of any word (51 in the current data).
-const SCRABBLE_RANGE: RangeInclusive<u32> = 0..=99;
 
 pub struct App {
     state: State,
@@ -986,18 +983,37 @@ impl App {
                 },
             ],
         );
+        // Each range ends at the other field's value, because a minimum above the maximum would hide
+        // every word.
+        let (least, most) = (filters.min_len, filters.max_len);
         pair(
             ui,
             [
                 &mut |ui| {
                     let label = field_name(ui, "Min length");
-                    let range = MIN_WORD_LEN..=MAX_WORD_LEN;
-                    ui.add_sized(size, DragValue::new(&mut filters.min_len).range(range))
-                        .labelled_by(label);
+                    let value = DragValue::new(&mut filters.min_len).range(MIN_WORD_LEN..=most);
+                    ui.add_sized(size, value).labelled_by(label);
                 },
                 &mut |ui| {
+                    let label = field_name(ui, "Max length");
+                    let value = DragValue::new(&mut filters.max_len).range(least..=MAX_WORD_LEN);
+                    ui.add_sized(size, value).labelled_by(label);
+                },
+            ],
+        );
+        let (least, most) = (filters.min_scrabble, filters.max_scrabble);
+        pair(
+            ui,
+            [
+                &mut |ui| {
                     let label = field_name(ui, "Min score");
-                    let value = DragValue::new(&mut filters.min_scrabble).range(SCRABBLE_RANGE);
+                    let value = DragValue::new(&mut filters.min_scrabble).range(0..=most);
+                    ui.add_sized(size, value).labelled_by(label);
+                },
+                &mut |ui| {
+                    let label = field_name(ui, "Max score");
+                    let value =
+                        DragValue::new(&mut filters.max_scrabble).range(least..=MAX_SCRABBLE);
                     ui.add_sized(size, value).labelled_by(label);
                 },
             ],
@@ -2702,7 +2718,9 @@ mod tests {
             height: 700.0,
         });
         let output = run(&ctx, &mut app, vec![]);
-        assert!(has_text(&output, "Min length"));
+        for name in ["Min length", "Max length", "Min score", "Max score"] {
+            assert!(has_text(&output, name));
+        }
         let output = click(&ctx, &mut app, "nastier");
         assert!(!has_text(&output, "Budget"));
         let output = run(&ctx, &mut app, vec![]);
@@ -2794,6 +2812,30 @@ mod tests {
             // The button counts the filters in use.
             let used = has_text(&run(&ctx, &mut app, vec![]), "1");
             assert_eq!(used, expected != (false, false));
+        }
+    }
+
+    #[test]
+    fn a_typed_maximum_does_not_go_below_the_minimum() {
+        let ctx = egui::Context::default();
+        let mut app = app("retains");
+        app.window = Some(Window {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 1100.0,
+        });
+        app.state.query.filters.min_len = 4;
+        app.state.query.filters.max_len = 13;
+        for (shown, typed, expected) in [("13", "6", 6), ("6", "2", 4)] {
+            click(&ctx, &mut app, shown);
+            run(&ctx, &mut app, vec![]);
+            run(&ctx, &mut app, vec![egui::Event::Text(typed.into())]);
+            // Clicking elsewhere ends the typing.
+            click(&ctx, &mut app, "Max length");
+            run(&ctx, &mut app, vec![]);
+            assert_eq!(app.state.query.filters.max_len, expected);
+            assert_eq!(app.state.query.filters.min_len, 4);
         }
     }
 

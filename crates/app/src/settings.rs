@@ -126,6 +126,8 @@ mod tests {
             combo_order: ComboOrder::LongestWords,
             filters: Filters {
                 min_len: 5,
+                max_len: 9,
+                max_scrabble: 20,
                 must_include: "QU".to_owned(),
                 repeats: RepeatRule::NoRepeats,
                 starts_with: "re".to_owned(),
@@ -192,6 +194,11 @@ mod tests {
         assert!(!store.saved().filters.kinds.mods);
         assert!(store.saved().filters.effects.is_empty());
         assert_eq!(store.saved().filters.pattern, Pattern::Any);
+        assert_eq!(store.saved().filters.max_len, Filters::default().max_len);
+        assert_eq!(
+            store.saved().filters.max_scrabble,
+            Filters::default().max_scrabble
+        );
         assert!(store.saved().board.is_empty());
 
         fs::write(&file, r#"{"scan_key": "F7", "filters": {"min_len": 6}}"#).unwrap();

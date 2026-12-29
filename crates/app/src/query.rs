@@ -2,8 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 use tob_core::{
-    Effect, EffectSet, Kind, LetterCounts, MIN_WORD_LEN, Resource, Unit, Word, WordList,
+    Effect, EffectSet, Kind, LetterCounts, MAX_WORD_LEN, MIN_WORD_LEN, Resource, Unit, Word,
+    WordList,
 };
+
+/// Above the highest score of any word (51 in the current data).
+pub const MAX_SCRABBLE: u32 = 99;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -142,6 +146,7 @@ impl Kinds {
 pub struct Filters {
     pub kinds: Kinds,
     pub min_len: usize,
+    pub max_len: usize,
     pub hide_cursed: bool,
     /// The window never turns this on together with `hide_cursed`.
     pub only_cursed: bool,
@@ -150,6 +155,8 @@ pub struct Filters {
     pub repeats: RepeatRule,
     /// Zero means no minimum.
     pub min_scrabble: u32,
+    /// [`MAX_SCRABBLE`] means no maximum.
+    pub max_scrabble: u32,
     pub starts_with: String,
     pub ends_with: String,
     pub first_letter: LetterRule,
@@ -167,11 +174,13 @@ impl Default for Filters {
         Self {
             kinds: Kinds::default(),
             min_len: MIN_WORD_LEN,
+            max_len: MAX_WORD_LEN,
             hide_cursed: false,
             only_cursed: false,
             must_include: String::new(),
             repeats: RepeatRule::Any,
             min_scrabble: 0,
+            max_scrabble: MAX_SCRABBLE,
             starts_with: String::new(),
             ends_with: String::new(),
             first_letter: LetterRule::Any,
@@ -189,10 +198,12 @@ impl Filters {
         let usual = Self::default();
         [
             self.min_len != usual.min_len,
+            self.max_len != usual.max_len,
             self.hide_cursed || self.only_cursed,
             !self.must_include.trim().is_empty(),
             self.repeats != usual.repeats,
             self.min_scrabble != usual.min_scrabble,
+            self.max_scrabble != usual.max_scrabble,
             !self.starts_with.trim().is_empty(),
             !self.ends_with.trim().is_empty(),
             self.first_letter != usual.first_letter,
@@ -232,8 +243,9 @@ impl Filters {
         let text = word.unit.word.as_str();
         let harvests = &word.unit.harvest_resources;
         self.kinds.allows(word.unit.kind)
-            && text.len() >= self.min_len
+            && (self.min_len..=self.max_len).contains(&text.len())
             && word.unit.scrabble >= self.min_scrabble
+            && (self.max_scrabble == MAX_SCRABBLE || word.unit.scrabble <= self.max_scrabble)
             && !(self.hide_cursed && word.cursed)
             && (!self.only_cursed || word.cursed)
             && wanted.letters.fits_in(&word.letters)
@@ -611,6 +623,27 @@ mod tests {
         assert_eq!(count(RepeatRule::Any), 80);
         assert_eq!(count(RepeatRule::MustRepeat), 61);
         assert_eq!(count(RepeatRule::NoRepeats), 19);
+    }
+
+    #[test]
+    fn maximum_length_and_score_are_inclusive() {
+        let all = run("retains", |_| {});
+        let short = run("retains", |q| q.filters.max_len = 4);
+        assert!(short.iter().any(|w| w.unit.word.len() == 4));
+        let expected = all.iter().filter(|w| w.unit.word.len() <= 4).count();
+        assert_eq!(short.len(), expected);
+
+        let low = run("retains", |q| q.filters.max_scrabble = 5);
+        assert!(low.iter().any(|w| w.unit.scrabble == 5));
+        let expected = all.iter().filter(|w| w.unit.scrabble <= 5).count();
+        assert_eq!(low.len(), expected);
+
+        let exact = run("retains", |q| {
+            q.filters.min_len = 5;
+            q.filters.max_len = 5;
+        });
+        assert!(!exact.is_empty());
+        assert!(exact.iter().all(|w| w.unit.word.len() == 5));
     }
 
     #[test]

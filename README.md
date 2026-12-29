@@ -72,6 +72,7 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
   the side.
 - **Effect** can be several at once. Words with any of them are listed.
 - **Harvests** can also be several at once. A harvester must gather all of them to be listed.
+- **Min and Max length** and **Min and Max score** keep words within a range. Score is the Scrabble score.
 - **Hide cursed** leaves cursed words out, and **Only cursed** shows nothing else.
 - **Repeated letters, First letter and Last letter** help on levels that limit your words. Y counts as a
   consonant. **Quest pattern** finds palindromes and other words that quests ask for.
