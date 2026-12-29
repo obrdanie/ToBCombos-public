@@ -70,6 +70,8 @@ That's it. Your words appear in the ToBCombos window. Press F8 again whenever yo
 - **Tower, Harvester and Mod** show or hide each kind of word.
 - **Filters** has the rest. Filters also apply to combos and to one more letter. Scroll down in it to see them all. In a wide window it is always open, at
   the side.
+- **Clear filters**, at the top of the filters, sets them all back to their defaults, including Tower,
+  Harvester and Mod.
 - **Effect** can be several at once. Words with any of them are listed.
 - **Harvests** can also be several at once. A harvester must gather all of them to be listed.
 - **Min and Max length** and **Min and Max score** keep words within a range. Score is the Scrabble score.

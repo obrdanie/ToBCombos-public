@@ -112,7 +112,7 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
 pub fn quiet_button(ui: &mut Ui, label: &str) -> Response {
     let size = vec2(width(ui, label, regular(BODY)) + 16.0, CONTROL);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let on = hover(ui, &response);
     let face = pressed(&response, rect);
     ui.painter()

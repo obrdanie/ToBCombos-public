@@ -705,6 +705,11 @@ impl App {
             let mut drawer = CollapsingState::load_with_default_open(ui.ctx(), id, false);
             drawer.set_open(self.filters_open);
             drawer.show_body_unindented(ui, |ui| {
+                // Above what scrolls, so that it is always in view.
+                let line = vec2(ui.available_width(), CONTROL);
+                let layout = Layout::right_to_left(Align::Center);
+                ui.allocate_ui_with_layout(line, layout, |ui| self.clear_filters_button(ui));
+                let max_height = (max_height - CONTROL).max(80.0);
                 ScrollArea::vertical()
                     .max_height(max_height)
                     .min_scrolled_height(max_height)
@@ -871,6 +876,20 @@ impl App {
         job.append(&rest, 0.0, small);
         ui.label(job);
         old_mark(ui, old);
+    }
+
+    /// Sets all filters back to their defaults, including the kinds. It keeps its place while there
+    /// is nothing to clear, so that the filters do not jump.
+    fn clear_filters_button(&mut self, ui: &mut Ui) {
+        let filters = &mut self.state.query.filters;
+        let usual = Filters::default();
+        ui.add_enabled_ui(*filters != usual, |ui| {
+            if quiet_button(ui, "Clear filters").clicked() {
+                *filters = usual;
+                // The number of words and the kinds were drawn before this.
+                ui.ctx().request_repaint();
+            }
+        });
     }
 
     /// The filters that are not always in view.
@@ -1049,7 +1068,12 @@ impl App {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(8.0);
-            ui.label(RichText::new("Filters").font(bold(WORD)));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Filters").font(bold(WORD)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.clear_filters_button(ui);
+                });
+            });
             self.filters(ui);
         });
     }
@@ -2846,6 +2870,37 @@ mod tests {
         app.state.query.filters.min_len = 8;
         click(&ctx, &mut app, "Reset filters");
         assert!(has_text(&run(&ctx, &mut app, vec![]), "283 words"));
+    }
+
+    #[test]
+    fn all_filters_can_be_cleared_with_a_button() {
+        // The filters are behind a button in the first two, and at the side in the last.
+        for (width, height) in [(360.0, 480.0), (440.0, 680.0), (1000.0, 900.0)] {
+            let ctx = egui::Context::default();
+            let mut app = app("retains");
+            app.window = window(width, height);
+            app.state.query.sort = Sort::Alphabetical;
+            run(&ctx, &mut app, vec![]);
+            if width < WIDE {
+                click(&ctx, &mut app, "Filters");
+                // The drawer opens over a few frames.
+                for _ in 0..30 {
+                    run(&ctx, &mut app, vec![]);
+                }
+            }
+            let filters = &mut app.state.query.filters;
+            filters.min_len = 5;
+            filters.starts_with = "r".to_owned();
+            filters.hide_cursed = true;
+            filters.effects = vec![Effect::Crit];
+            filters.kinds.mods = false;
+            click(&ctx, &mut app, "Clear filters");
+            assert_eq!(app.state.query.filters, Filters::default(), "at {width}");
+            // Only the filters are cleared.
+            assert_eq!(app.state.query.hand, "retains");
+            assert_eq!(app.state.query.sort, Sort::Alphabetical);
+            assert!(has_text(&run(&ctx, &mut app, vec![]), "283 words"));
+        }
     }
 
     #[test]
