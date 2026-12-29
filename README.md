@@ -8,7 +8,7 @@
 and ToBCombos reads your letters and lists the words, longest first.
 
 <p align="center">
-  <img src="docs/demo.gif" width="440" alt="Pressing Scan fills in the letters and lists the words. Pointing at a word picks out its letters in the hand. Clicking it shows its stats.">
+  <img src="docs/demo.gif" width="440" alt="Pressing Scan fills in the letters and lists the words. Pointing at a word picks out its letters in the hand. The word trap is looked up and played. My board then lists it with a matching mod, sink.">
 </p>
 
 ## Get started
@@ -17,7 +17,7 @@ You need Windows 11. Windows 10 is untested. To read your letters from the scree
 *Towers of Babble* running. Without the game, you can type letters yourself.
 
 1. Open the [Releases page](https://github.com/obrdanie/ToBCombos-public/releases) and download
-   the newest `ToBCombos` zip file, such as `ToBCombos-1.0.0.zip`.
+   the newest `ToBCombos` zip file, such as `ToBCombos-1.1.0.zip`.
 2. Right-click it, choose **Extract All**, and pick a place for it, for example `Documents`. The app
    keeps its files in the extracted `ToBCombos` folder.
 3. Open that folder and double-click `tobcombos.exe`. There is nothing to install.

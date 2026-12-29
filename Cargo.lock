@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "tob-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "eframe",
  "flate2",
@@ -2746,7 +2746,7 @@ dependencies = [
 
 [[package]]
 name = "tob-capture"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "image",
  "windows",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "tob-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2763,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "tob-vision"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "image",
  "serde_json",
